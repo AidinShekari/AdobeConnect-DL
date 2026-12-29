@@ -1,0 +1,62 @@
+name: Windows check
+# Takes the Windows files of a release, scans them with Microsoft Defender, installs the app and runs the tests against it.
+on:
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Release to check, such as v1.2.2 (a draft works too)
+        required: true
+
+permissions:
+  contents: write # only this lets the first step see a draft; nothing here writes
+
+jobs:
+  check:
+    runs-on: windows-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Get the files of the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ inputs.tag }}
+        run: |
+          gh release download $env:TAG --repo $env:GITHUB_REPOSITORY --dir files --pattern '*Setup*.exe' --pattern '*win*.zip'
+          Get-FileHash files\* | Format-List Path, Hash
+      - name: Scan them with Microsoft Defender
+        run: |
+          $defender = "$env:ProgramFiles\Windows Defender\MpCmdRun.exe"
+          & $defender -SignatureUpdate
+          Get-MpComputerStatus | Format-List AMProductVersion, AntivirusSignatureVersion, AntivirusSignatureLastUpdated
+          foreach ($file in Get-ChildItem files) {
+            # With DisableRemediation the runner's own exclusions do not count, and archives are opened.
+            & $defender -Scan -ScanType 3 -File $file.FullName -DisableRemediation
+            if ($LASTEXITCODE) { throw "$($file.Name): Defender answered $LASTEXITCODE" }
+          }
+      - name: Install
+        run: |
+          $setup = (Get-ChildItem files\*Setup*.exe).FullName
+          Start-Process $setup -ArgumentList '/S', '/currentuser', '/D=C:\acd' -Wait
+          Get-Item 'C:\acd\Adobe Connect Downloader.exe' | ForEach-Object VersionInfo | Format-List ProductName, ProductVersion, CompanyName, LegalCopyright
+          & "$env:ProgramFiles\Windows Defender\MpCmdRun.exe" -Scan -ScanType 3 -File C:\acd -DisableRemediation
+          if ($LASTEXITCODE) { throw "installed app: Defender answered $LASTEXITCODE" }
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - name: Prepare the tests
+        env:
+          ELECTRON_SKIP_BINARY_DOWNLOAD: 1
+        run: |
+          npm ci --no-audit --no-fund
+          choco install ffmpeg --no-progress -y
+      - name: Run the tests against the installed app
+        env:
+          E2E_SLOW: 4
+        run: node test/run.js "C:\acd\Adobe Connect Downloader.exe"
+      - name: Uninstall
+        run: |
+          Start-Process (Get-ChildItem C:\acd\Uninstall*.exe).FullName -ArgumentList '/S', '/currentuser' -Wait
+          foreach ($i in 1..30) { if (-not (Test-Path 'C:\acd\Adobe Connect Downloader.exe')) { break }; Start-Sleep 1 }
+          if (Test-Path 'C:\acd\Adobe Connect Downloader.exe') { throw 'the app is still there' }

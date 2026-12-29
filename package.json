@@ -1,0 +1,23 @@
+{
+  "name": "adobe-connect-downloader",
+  "productName": "Adobe Connect Downloader",
+  "version": "1.2.2",
+  "description": "Downloads recorded Adobe Connect classes as MP4",
+  "author": "Shekari.me",
+  "private": true,
+  "main": "src/main.js",
+  "scripts": {
+    "start": "electron .",
+    "test": "node test/run.js",
+    "dist": "electron-builder --mac --win --publish never",
+    "css": "tailwindcss -i styles/shell.css -o src/shell/shell.css --minify"
+  },
+  "devDependencies": {
+    "@heroui/styles": "3.2.9",
+    "@tailwindcss/cli": "4.3.5",
+    "electron": "45.8.2",
+    "electron-builder": "26.18.0",
+    "playwright-core": "1.66.1",
+    "tailwindcss": "4.3.5"
+  }
+}

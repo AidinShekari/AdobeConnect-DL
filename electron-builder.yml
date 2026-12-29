@@ -1,0 +1,37 @@
+appId: ir.adobeconnect.downloader
+productName: Adobe Connect Downloader
+copyright: Copyright © 2026 Shekari.me
+npmRebuild: false
+files:
+  - src/**/*
+  - package.json
+directories:
+  buildResources: build
+  output: dist
+mac:
+  identity: "-"
+  hardenedRuntime: false
+  notarize: false
+  category: public.app-category.education
+  target:
+    - target: dmg
+      arch: [arm64, x64]
+dmg:
+  title: Adobe Connect Downloader
+  artifactName: Adobe-Connect-Downloader-${version}-${arch}.${ext}
+  writeUpdateInfo: false
+win:
+  target:
+    - target: nsis
+      arch: [x64]
+    - target: zip
+      arch: [x64]
+  artifactName: Adobe-Connect-Downloader-${version}-win-${arch}.${ext}
+nsis:
+  oneClick: false
+  perMachine: false
+  allowToChangeInstallationDirectory: true
+  artifactName: Adobe-Connect-Downloader-Setup-${version}.${ext}
+  differentialPackage: false
+  # elevate.exe is only for automatic updates, which this app does not have: one unsigned program less for virus scanners.
+  packElevateHelper: false

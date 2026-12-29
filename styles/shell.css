@@ -1,0 +1,161 @@
+/*
+ * Source of src/shell/shell.css. Build it with: npm run css
+ * Components and colours: HeroUI v3 (@heroui/styles, Apache-2.0), only the parts that are used. Everything below them
+ * is the app's own arrangement.
+ */
+@layer theme, base, components, utilities;
+
+@import "tailwindcss/theme.css" layer(theme);
+@import "tailwindcss/preflight.css" layer(base);
+@import "tailwindcss/utilities.css" layer(utilities) source(none);
+@import "@heroui/styles/base/base.css" layer(base);
+@import "@heroui/styles/themes/shared/theme.css";
+@import "@heroui/styles/themes/default/variables.css" layer(theme);
+@import "@heroui/styles/utilities";
+@import "@heroui/styles/variants";
+@import "@heroui/styles/components/button.css" layer(components);
+@import "@heroui/styles/components/chip.css" layer(components);
+@import "@heroui/styles/components/card.css" layer(components);
+@import "@heroui/styles/components/progress-bar.css" layer(components);
+@import "@heroui/styles/components/tooltip.css" layer(components);
+@import "@heroui/styles/components/menu.css" layer(components);
+@import "@heroui/styles/components/menu-item.css" layer(components);
+
+@theme inline {
+  --font-sans: "Vazirmatn", Tahoma, sans-serif;
+  --text-xs: 13px; /* Persian letters are hard to read below this */
+  --text-xs--line-height: 20px;
+}
+
+@font-face { font-family: "Vazirmatn"; font-weight: 100 900; src: url(fonts/Vazirmatn.woff2) format("woff2"); }
+
+@layer base {
+  :root, [data-theme] { --accent: #167abc; --accent-foreground: #fff; }
+  html, body { height: 100%; }
+  body { @apply bg-background text-foreground font-sans text-sm leading-6 tabular-nums select-none overflow-hidden; }
+  h1, h2 { @apply font-medium; }
+  [hidden] { display: none !important; }
+}
+
+@layer components {
+  .icon { @apply size-4 flex-none; fill: none; stroke: currentColor; stroke-width: 1.75; stroke-linecap: round; stroke-linejoin: round; }
+  .sr-only { @apply absolute size-px overflow-hidden whitespace-nowrap; clip-path: inset(50%); }
+
+  /* one screen at a time */
+  body > section { @apply hidden h-full; }
+  body[data-view="start"] #start, #problem.open { @apply flex; }
+  body[data-view="login"] #login { @apply grid; }
+  body[data-view="step"] #step { @apply flex; }
+  body[data-view="main"] #main { @apply block; }
+
+  /* start and connection problem */
+  .message { @apply hidden flex-1 flex-col items-start justify-center gap-2 max-w-md mx-auto px-6 pb-16 text-muted; }
+  .message h1, #portal .message h1 { @apply text-xl leading-8 text-foreground; }
+  .message .code { @apply text-xs; }
+  .message .button { @apply mt-4; }
+  #start { @apply items-center gap-4 max-w-60; }
+
+  /* sign in */
+  #login { @apply content-center justify-center items-center gap-16 px-8; grid-template-columns: minmax(0, 320px) minmax(0, 400px); }
+  .intro h1 { @apply text-2xl leading-10; }
+  .intro ul { @apply mt-6 flex flex-col gap-4; }
+  .intro li { @apply flex items-center gap-3 text-base leading-7; }
+  .intro li .icon { @apply size-10 p-2.5 rounded-xl bg-accent-soft text-accent-soft-foreground; }
+  .intro .credit { @apply mt-8; }
+  .form { @apply gap-4 p-6; }
+  .form h2 { @apply text-base leading-7; }
+  .form .slot { @apply h-60; }
+  .form .button { @apply self-start -ms-3 -mb-2 text-muted font-normal; }
+  .note { @apply flex items-start gap-2 text-xs text-muted; }
+  .note .icon { @apply mt-0.5; }
+
+  /* bars at the top */
+  header { @apply flex-none flex items-center gap-2 min-h-16 px-6; }
+  #step { @apply flex-col; }
+  #step header { @apply justify-between; }
+  #step .slot, #portal .slot { @apply flex-1 min-h-0; }
+  #portal header { @apply gap-3; }
+  #portal h1 { @apply min-w-0 truncate text-sm text-muted; }
+  #portal-count { @apply ms-auto; }
+
+  .tab { @apply hidden flex-col h-screen min-h-0; }
+  .tab.open { @apply flex; }
+  .filters { @apply flex items-center gap-2; }
+  .filter { @apply h-8 gap-1.5 px-3 cursor-pointer; transition: background-color 100ms var(--ease-out), color 100ms var(--ease-out); }
+  .filter:hover { --chip-bg: var(--default-hover); }
+  .filter:disabled { @apply opacity-50 pointer-events-none; }
+  .filter:focus-visible, .chip--button:focus-visible { @apply status-focused; }
+  .filter[aria-pressed="true"] { --chip-bg: var(--accent); --chip-fg: var(--accent-foreground); }
+  .filter .count { @apply opacity-70; }
+  .filter[aria-pressed="true"] .count { @apply opacity-100; }
+  .tools { @apply ms-auto flex items-center gap-1 -me-2; }
+  #refresh[aria-busy="true"] .icon { animation: turn 1.2s linear infinite; }
+
+  /* courses */
+  .courses { @apply flex-1 min-h-0 overflow-y-auto flex flex-col gap-3 px-6 pt-1 pb-4 scrollbar; }
+  .courses:empty, .courses:not(:empty) + .empty { @apply hidden; }
+  .course { @apply flex-none gap-0 p-2; }
+  .course__line { @apply flex items-center gap-2 pe-2; }
+  .toggle { @apply flex-1 min-w-0 flex items-center gap-2 h-12 px-2 rounded-2xl text-start cursor-pointer outline-none; }
+  .toggle:focus-visible { @apply status-focused; }
+  .toggle:disabled { @apply cursor-default text-muted; }
+  .toggle .icon { @apply text-muted; transform: rotate(90deg); transition: transform 150ms var(--ease-out); }
+  .toggle[aria-expanded="true"] .icon { transform: none; }
+  .toggle:disabled .icon { @apply invisible; }
+  .toggle .title { @apply min-w-0 truncate text-base font-medium; }
+  .toggle:disabled .title { @apply font-normal; }
+  .toggle .chips { @apply mt-0 flex-none; }
+  .course[data-filtered] .toggle { @apply cursor-default text-foreground; }
+  .course[data-filtered] .toggle .title { @apply font-medium; }
+
+  /* sessions */
+  .session { @apply mx-2 py-3 border-t border-separator; }
+  .session__line { @apply flex items-center gap-4; }
+  .about { @apply flex-1 min-w-0 ps-6; }
+  .session .title { @apply block truncate select-text; }
+  .chips { @apply mt-1 flex flex-wrap items-center gap-1.5; }
+  .chip .icon { @apply size-3.5; }
+  .chip--button { @apply cursor-pointer outline-none; }
+  .actions { @apply flex-none flex items-center gap-1; }
+  .actions .button--quiet { @apply text-muted; --button-fg: var(--muted); }
+  .session .progress-bar { @apply mt-3 ps-6 gap-y-1.5; grid-template-areas: "track track" "label output"; }
+  .session .progress-bar :is([data-slot="label"], .progress-bar__output) { @apply text-xs font-normal text-muted; }
+  .session .progress-bar .progress-bar__output { @apply text-foreground font-medium; }
+  .session .progress-bar[data-paused] { --progress-bar-fill: var(--muted); }
+  .reason { @apply mt-2 ps-6 text-xs text-muted select-text; }
+  .details { @apply mt-3 ms-6 p-3 rounded-2xl bg-surface-secondary text-xs text-muted flex flex-col gap-2; }
+  .details p { @apply select-text; }
+  .log { @apply max-h-52 overflow-auto font-sans whitespace-pre-wrap select-text wrap-anywhere; }
+
+  /* the class timeline: slides on top with pen marks in them, sound below */
+  .strip svg { @apply block w-full h-7; }
+  .strip .slide { fill: var(--foreground); opacity: .4; }
+  .strip .slide:nth-of-type(even) { opacity: .25; }
+  .strip .screen { fill: var(--foreground); opacity: .3; }
+  .strip :is(.pen, .audio) { fill: var(--accent); }
+  .strip__times { @apply mt-1 flex justify-between; }
+
+  .empty { @apply flex-1 flex flex-col items-start justify-center gap-2 w-full max-w-md mx-auto px-6 pb-16 text-muted; }
+  .empty h2 { @apply text-lg leading-8 text-foreground; }
+  .empty .button { @apply mt-3; }
+  .choices { @apply flex gap-2; }
+
+  footer { @apply flex-none flex items-center justify-center h-10; }
+  .credit { @apply text-xs text-muted rounded-md cursor-pointer outline-none; transition: color 100ms var(--ease-out); }
+  .credit span { @apply font-medium text-foreground; }
+  .credit:hover { @apply text-foreground; }
+  .credit:focus-visible { @apply status-focused; }
+
+  /* what floats */
+  .tooltip { @apply fixed z-20 m-0 px-2.5 py-1.5 text-overlay-foreground pointer-events-none; }
+  .popover { @apply fixed m-0 w-56 p-0 border-0 bg-overlay text-overlay-foreground; inset: auto; border-radius: min(32px, var(--radius-2xl)); box-shadow: var(--overlay-shadow), 0 0 0 1px var(--border); }
+  .popover:popover-open { animation: heroui-overlay-enter-95-ny 150ms var(--ease-smooth); }
+  .menu-item { @apply cursor-pointer text-start text-sm rounded-xl; }
+  .menu-item .icon { @apply text-muted; }
+  .menu-item:focus { @apply bg-default outline-none; }
+  .menu-item--danger, .menu-item--danger .icon { @apply text-danger; }
+  .menu hr { @apply my-1 mx-2 border-separator; }
+}
+
+@keyframes turn { to { transform: rotate(360deg); } }
+@media (prefers-reduced-motion: reduce) { *, ::before, ::after { transition: none !important; animation: none !important; } }

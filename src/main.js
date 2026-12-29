@@ -1,0 +1,692 @@
+'use strict';
+
+const { app, BrowserWindow, WebContentsView, Menu, dialog, ipcMain, nativeTheme, net, protocol, session, shell } = require('electron');
+const fs = require('node:fs');
+const path = require('node:path');
+const { Readable } = require('node:stream');
+const { Account } = require('./account');
+const { Downloads } = require('./downloads');
+const { isPortalUrl, isPortalPage, mayNavigate, modeFor, asksForSignIn, signInPlace } = require('./rules');
+const { stylesFor } = require('./site-style');
+
+const HOME = 'https://pooya.um.ac.ir/';
+const CREDIT = 'https://shekari.me'; // the maker of this app
+const CONTACT = 'https://t.me/shekariaidin';
+const SIGN_IN_HOST = 'oauth.um.ac.ir';
+const PORTAL_PARTITION = 'persist:portal';
+
+// Each host of the app:// scheme serves exactly one folder, plus the shared fonts.
+const APP_ROOTS = {
+  shell: path.join(__dirname, 'shell'),
+  converter: path.join(__dirname, 'converter'),
+};
+const FONTS = path.join(__dirname, 'fonts');
+
+const MIME = {
+  '.html': 'text/html; charset=utf-8',
+  '.js': 'text/javascript; charset=utf-8',
+  '.css': 'text/css; charset=utf-8',
+  '.wasm': 'application/wasm',
+  '.woff2': 'font/woff2',
+};
+
+const CSP = [
+  "default-src 'none'",
+  "script-src 'self' 'wasm-unsafe-eval'",
+  "worker-src 'self'",
+  "style-src 'self' 'unsafe-inline'",
+  "img-src 'self' data: blob:",
+  "font-src 'self' data: blob:",
+  "connect-src 'self' blob:",
+  "base-uri 'none'",
+  "form-action 'none'",
+  "frame-ancestors 'none'",
+].join('; ');
+
+// A real secure origin is needed: from file:// the ffmpeg worker cannot load its core and wasm.
+protocol.registerSchemesAsPrivileged([
+  { scheme: 'app', privileges: { standard: true, secure: true, supportFetchAPI: true, stream: true } },
+]);
+
+// Adobe Connect servers look for "AdobeConnect/x.y" in the user agent to detect Adobe's own desktop app.
+// Electron would add "AdobeConnectDownloader/1.0.0" there, so that one token is removed.
+app.userAgentFallback = app.userAgentFallback
+  .split(' ')
+  .filter((token) => !/^adobe-?connect-?downloader\//i.test(token))
+  .join(' ');
+
+let main = null; // the app's window: { win, site, command() }
+let sendState = () => {};
+let account = null; // the saved sign-in, see account.js
+const downloads = new Downloads({ onChange: () => sendState(), signIn: signInByItself });
+
+// ---------------------------------------------------------------- app:// scheme and network bridge
+
+function serveAppFile(url) {
+  const inFonts = url.pathname.startsWith('/fonts/');
+  const root = inFonts ? FONTS : APP_ROOTS[url.hostname];
+  if (!root) return new Response('not found', { status: 404 });
+  const file = path.normalize(path.join(root, decodeURIComponent(inFonts ? url.pathname.slice(6) : url.pathname)));
+  if (!file.startsWith(root + path.sep)) return new Response('not found', { status: 404 });
+  try {
+    return new Response(fs.readFileSync(file), {
+      headers: {
+        'content-type': MIME[path.extname(file)] || 'application/octet-stream',
+        'content-security-policy': CSP,
+        'x-content-type-options': 'nosniff',
+      },
+    });
+  } catch {
+    return new Response('not found', { status: 404 });
+  }
+}
+
+/**
+ * Fetches a recording file with the portal's sign-in cookies.
+ * net.request is used instead of session.fetch because every redirect must be checked before it is followed.
+ */
+function fetchRemote(target, { signal, method = 'GET', range = '' } = {}) {
+  if (!isPortalUrl(target)) return Promise.resolve(new Response('address not allowed', { status: 403 }));
+
+  return new Promise((resolve) => {
+    const request = net.request({
+      method: method === 'HEAD' ? 'HEAD' : 'GET',
+      url: target,
+      session: session.fromPartition(PORTAL_PARTITION),
+      credentials: 'include',
+      useSessionCookies: true,
+      redirect: 'manual',
+    });
+    if (/^bytes=\d+-$/.test(range)) request.setHeader('Range', range);
+    let refused = false;
+
+    request.on('redirect', (_status, _method, nextUrl) => {
+      if (isPortalUrl(nextUrl)) {
+        request.followRedirect();
+      } else {
+        refused = true;
+        resolve(new Response('redirect not allowed', { status: 403 }));
+        request.abort();
+      }
+    });
+    request.on('response', (incoming) => {
+      const type = incoming.headers['content-type'];
+      const encoded = incoming.headers['content-encoding'];
+      const size = incoming.headers['content-length'];
+      const part = /^bytes (\d+)-/.exec(String(incoming.headers['content-range'] || ''));
+      const noBody = method === 'HEAD' || [204, 205, 304].includes(incoming.statusCode);
+      resolve(new Response(noBody ? null : Readable.toWeb(incoming), {
+        status: incoming.statusCode,
+        headers: {
+          'content-type': String(type || 'application/octet-stream'),
+          // For the progress bar. The length of a compressed answer says nothing about what arrives here.
+          ...(size && !encoded ? { 'x-size': String(size) } : {}),
+          ...(part ? { 'x-from': part[1] } : {}), // where the rest of a file begins, see download() in converter.js
+        },
+      }));
+    });
+    // Response.error() makes fetch() reject in the page, which is what its retry logic waits for.
+    request.on('error', () => { if (!refused) resolve(Response.error()); });
+    signal?.addEventListener('abort', () => request.abort(), { once: true });
+    request.end();
+  });
+}
+
+function handleAppRequest(request) {
+  const url = new URL(request.url);
+  if (url.hostname === 'converter' && url.pathname === '/remote') {
+    return fetchRemote(url.searchParams.get('url') || '', { signal: request.signal, method: request.method, range: request.headers.get('range') || '' });
+  }
+  return serveAppFile(url);
+}
+
+// ---------------------------------------------------------------- windows
+
+const background = () => (nativeTheme.shouldUseDarkColors ? '#060607' : '#f5f5f5');
+
+function openExternal(url) {
+  if (/^https?:\/\//i.test(url)) shell.openExternal(url);
+}
+
+const sitePreferences = () => ({
+  preload: path.join(__dirname, 'preload-site.js'),
+  partition: PORTAL_PARTITION,
+  sandbox: true,
+  contextIsolation: true,
+  nodeIntegration: false,
+  // Only makes the preload run in frames too, as the extension did (all_frames). Node stays off.
+  nodeIntegrationInSubFrames: true,
+});
+
+/** Rules for pages of the university site, in the main window and in its popups. */
+function guardSite(contents) {
+  contents.on('will-navigate', (event) => {
+    if (mayNavigate(contents.getURL(), event.url)) return;
+    event.preventDefault();
+    openExternal(event.url);
+  });
+  contents.on('did-stop-loading', () => continueWaiting(contents.getURL()));
+  contents.setWindowOpenHandler(({ url, referrer, features }) => {
+    // The portal opens a course's sessions in a new window. Here they belong in the app's own list.
+    if (main && isPortalPage(url) && /\/VClassRecords\.php$/i.test(new URL(url).pathname)) {
+      main.open(url, referrer.url);
+      return { action: 'deny' };
+    }
+    if (!isPortalPage(url) && url !== 'about:blank' && url !== '') {
+      openExternal(url);
+      return { action: 'deny' };
+    }
+    return {
+      action: 'allow',
+      overrideBrowserWindowOptions: {
+        // Small windows, like the sign-in page's on-screen keyboard, keep the size the page asked for.
+        ...(/\bwidth=/.test(features) ? {} : { width: 1200, height: 800 }),
+        autoHideMenuBar: true,
+        webPreferences: sitePreferences(),
+      },
+    };
+  });
+  contents.on('did-create-window', (child) => guardSite(child.webContents));
+}
+
+function playSession(url) {
+  const win = new BrowserWindow({ width: 1200, height: 800, autoHideMenuBar: true, webPreferences: sitePreferences() });
+  guardSite(win.webContents);
+  win.loadURL(url).catch(() => {});
+}
+
+/**
+ * Every recording server has its own sign-in. The window shows whose page it is, because a password is typed there.
+ * A silent one is only shown if the server does not take the saved password.
+ */
+const signInWindows = new Map();
+function signInToServer(url, silent = false) {
+  const { host } = new URL(url);
+  const open = signInWindows.get(host);
+  if (open) {
+    if (silent) continueWaiting(url); // the sign-in may have been done just before this download asked for it
+    else open.show();
+    return;
+  }
+  const win = new BrowserWindow({ show: !silent, width: 440, height: 520, minWidth: 360, autoHideMenuBar: true, backgroundColor: background(), title: `ورود به سرور ضبط - ${host}`, webPreferences: sitePreferences() });
+  const timer = setTimeout(() => win.show(), 30000);
+  signInWindows.set(host, win);
+  win.on('closed', () => {
+    clearTimeout(timer);
+    signInWindows.delete(host);
+    downloads.askForSignIn(host);
+  });
+  win.on('page-title-updated', (event) => event.preventDefault());
+  win.webContents.on('did-fail-load', (_event, code, _description, _url, isMainFrame) => {
+    if (isMainFrame && code !== -3 && !win.isVisible()) win.close(); // no connection: the row in the list says so
+  });
+  guardSite(win.webContents);
+  win.loadURL(url).catch(() => {});
+}
+
+function signInByItself(url) {
+  if (!account.ready(new URL(url).host)) return false;
+  signInToServer(url, true);
+  return true;
+}
+
+/** After any page of a recording server: if the server knows the user now, the downloads that waited for it go on. */
+const asking = new Map(); // host → has there been another reason to ask since the question was sent?
+async function continueWaiting(address) {
+  if (!isPortalUrl(address)) return;
+  const { host } = new URL(address);
+  if (asking.has(host)) {
+    asking.set(host, true); // the answer on its way may be older than the sign-in
+    return;
+  }
+  do {
+    asking.set(host, false);
+    try { await wakeWaiting(host); } catch { /* no connection: the row keeps its buttons */ }
+  } while (asking.get(host));
+  asking.delete(host);
+}
+async function wakeWaiting(host) {
+  for (const job of downloads.waitingFor(host)) {
+    const { origin, pathname } = new URL(job.url);
+    const answer = await fetchRemote(origin + pathname.replace(/\/?$/, '/') + 'output/indexstream.xml');
+    if (asksForSignIn(answer.status, await answer.text())) return;
+    downloads.retry(job.id);
+  }
+  const win = signInWindows.get(host);
+  if (win && serverOpened.has(win.webContents.id)) win.close();
+}
+const serverOpened = new Set(); // windows in which a recording server has shown something else than its sign-in
+
+function createMainWindow() {
+  const win = new BrowserWindow({
+    width: 1180,
+    height: 780,
+    minWidth: 880,
+    minHeight: 600,
+    title: 'دانلودر کلاس‌های ضبط‌شده',
+    backgroundColor: background(),
+    autoHideMenuBar: true,
+    webPreferences: { preload: path.join(__dirname, 'preload-shell.js'), sandbox: true, contextIsolation: true, nodeIntegration: false },
+  });
+  const view = new WebContentsView({ webPreferences: sitePreferences() });
+  const site = view.webContents;
+  guardSite(site);
+  win.webContents.on('will-navigate', (event) => event.preventDefault());
+  win.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
+  win.on('page-title-updated', (event) => event.preventDefault());
+  view.setVisible(false);
+  view.setBounds({ x: 0, y: 0, width: 352, height: 640 }); // as wide as the sign-in card, so that the form is measured right before it is shown
+  win.contentView.addChildView(view);
+
+  const state = {
+    mode: 'start', // start, login, step or main: see modeFor()
+    host: '',
+    title: '',
+    loading: true,
+    canGoBack: false,
+    error: null,
+    login: null, // { found, height } once the sign-in page has been looked at
+    plainLogin: true, // the app's plain form, or the university's full page
+    signingIn: false, // with the saved password, so there is no form to show
+    courses: noCourses(),
+    opened: null, // { id, count }: a course the user has just opened on the portal
+    encrypted: true, // where the password would be kept
+    known: false, // is there a saved password?
+  };
+  let wantCourses = true; // read them as soon as a portal page is there
+  let renewed = false; // one new sign-in if the portal has forgotten this one
+  let savedAt = -1;
+  const files = new Map(); // address of a session → its files on this computer, for playing and showing them
+  const markSaved = () => {
+    for (const course of state.courses.items) {
+      const find = downloads.saved(course.title);
+      for (const item of course.sessions || []) {
+        const { video, sound, ...rest } = find(item.title);
+        files.set(item.url, video || sound);
+        item.saved = { ...rest, video: Boolean(video), sound: Boolean(sound) };
+      }
+    }
+  };
+  sendState = () => {
+    if (win.isDestroyed() || site.isDestroyed()) return;
+    const finished = downloads.jobs.filter((job) => job.state === 'done').length;
+    if (finished !== savedAt) markSaved();
+    savedAt = finished;
+    win.webContents.send('shell:state', {
+      ...state,
+      loading: site.isLoadingMainFrame(),
+      canGoBack: site.navigationHistory.canGoBack(),
+      title: site.getTitle(),
+      jobs: downloads.list(),
+    });
+    showInDock();
+  };
+  /** The progress of everything together, on the app's icon in the Dock or the taskbar. */
+  const showInDock = () => {
+    const { active } = downloads;
+    const share = active.reduce((sum, job) => sum + (job.progress?.percent || 0), 0) / active.length / 100;
+    const paused = active.length > 0 && active.every((job) => job.state === 'paused');
+    win.setProgressBar(active.length ? Math.max(0.01, share) : -1, { mode: paused ? 'paused' : 'normal' });
+  };
+
+  // Failures are reported by did-fail-load; the promise only repeats them.
+  const load = (url) => { site.loadURL(url).catch(() => {}); };
+  const showLoginStyle = () => site.mainFrame.send('site:login-style', state.plainLogin);
+
+  site.on('did-navigate', (_event, url) => {
+    state.error = null;
+    state.login = null;
+    const mode = modeFor(url);
+    if (mode === 'login') {
+      if (state.mode !== 'login') state.plainLogin = true;
+      state.signingIn = account.ready(new URL(url).host);
+      if (state.signingIn) {
+        setTimeout(() => { // the page does not answer: show it as it is
+          if (state.signingIn && state.mode === 'login' && !state.login) state.login = { found: false, height: 0 };
+          state.signingIn = false;
+          sendState();
+        }, 20000);
+      }
+      state.encrypted = account.encrypted;
+      wantCourses = true;
+    } else {
+      state.signingIn = false;
+      if (url.startsWith(HOME)) {
+        account.accept(SIGN_IN_HOST, site.id);
+        account.keepTyped();
+      } else if (!isPortalPage(url)) account.typed = null;
+      if (state.courses.loading) wantCourses = true; // the page that was reading them is gone
+    }
+    state.mode = mode;
+    state.host = new URL(url).hostname;
+    state.known = account.known;
+    sendState();
+  });
+  site.on('did-fail-load', (_event, code, description, url, isMainFrame) => {
+    if (!isMainFrame || code === -3) return; // -3: replaced by another navigation
+    state.error = { url, code: description || String(code) };
+    state.signingIn = false;
+    if (wantCourses) Object.assign(state.courses, { loading: false, failed: true });
+    sendState();
+  });
+  site.on('did-stop-loading', () => {
+    // The page did not report a form: show it as it is instead of waiting forever.
+    if (state.mode === 'login' && !state.login && !state.signingIn) state.login = { found: false, height: 0 };
+    if (wantCourses && !state.error && state.mode === 'main' && site.getURL().startsWith(HOME)) {
+      wantCourses = false;
+      Object.assign(state.courses, { loading: true, failed: false });
+      site.mainFrame.send('site:read-courses');
+    }
+    sendState();
+  });
+  for (const name of ['did-start-loading', 'did-navigate-in-page', 'page-title-updated']) site.on(name, () => sendState());
+
+  main = {
+    win,
+    /** The shell page says where the site page belongs; null hides it. Nothing of the shell may lie under it. */
+    setSlot(slot) {
+      const numbers = slot && ['x', 'y', 'width', 'height'].map((key) => Math.round(Number(slot[key])));
+      const usable = numbers && numbers.every((n) => Number.isFinite(n) && n >= 0);
+      if (usable) {
+        const [x, y, width, height] = numbers;
+        view.setBounds({ x, y, width, height });
+      }
+      const wasVisible = view.getVisible();
+      view.setVisible(Boolean(usable));
+      if (usable && !wasVisible) site.focus();
+    },
+    loginSeen(found, height) {
+      state.signingIn = false;
+      state.known = account.known;
+      state.login = { found, height: Math.min(900, Math.max(0, Math.round(height) || 0)) };
+      sendState();
+    },
+    /** News from readCourses() in the portal page: all courses, then the sessions of one after the other. */
+    coursesSeen(message) {
+      const { courses } = state;
+      if (Array.isArray(message.courses)) {
+        const found = message.courses.slice(0, 200).map((course) => ({ id: text(course?.id, 40), title: text(course?.title, 120), sessions: null, failed: false }));
+        for (const course of found) course.sessions = courses.items.find((old) => old.id === course.id)?.sessions ?? null;
+        courses.items = [...found, ...courses.items.filter((old) => old.visited && !found.some((course) => course.id === old.id))];
+      }
+      const course = message.id && courses.items.find((item) => item.id === message.id);
+      if (course) Object.assign(course, message.failed ? { failed: true } : { sessions: cleanSessions(message.sessions), failed: false });
+      if (message.done) {
+        courses.loading = false;
+        courses.failed = Boolean(message.failed);
+        if (!message.failed) renewed = false;
+        else if (!renewed) {
+          renewed = true;
+          this.command('refresh');
+        }
+      }
+      markSaved();
+      sendState();
+    },
+    /** The user has opened a course's own page on the portal. */
+    sessionsSeen({ id, title, sessions, fresh }) {
+      const { items } = state.courses;
+      const name = text(title, 120).replace(/^جلسات درس\s*/, '');
+      const key = text(id, 40) || name;
+      let course = items.find((item) => item.id === key);
+      if (!course) items.push(course = { id: key, title: name || 'درس', visited: true });
+      Object.assign(course, { sessions: cleanSessions(sessions), failed: false });
+      if (fresh) state.opened = { id: key, count: (state.opened?.count || 0) + 1 };
+      markSaved();
+      sendState();
+    },
+    isSite: (contents) => contents === site,
+    courseOf: (url) => state.courses.items.find((course) => course.sessions?.some((item) => item.url === url)),
+    open: (url, httpReferrer) => { site.loadURL(url, { httpReferrer }).catch(() => {}); },
+    command(name, value) {
+      const { items } = state.courses;
+      const download = (course, { url, title }, kind) => downloads.add({ url, title, kind, course: course.title });
+      switch (name) {
+        case 'ready': break;
+        case 'back': if (site.navigationHistory.canGoBack()) site.navigationHistory.goBack(); break;
+        case 'reload': state.error ? load(state.error.url) : site.reload(); break;
+        case 'sign-in': load(HOME); break;
+        case 'plain-login': state.plainLogin = Boolean(value); showLoginStyle(); break;
+        case 'refresh':
+          // The page at hand can do it, unless it is lost or the last try has failed.
+          if (state.mode === 'main' && !state.error && !state.courses.failed && !renewed && site.getURL().startsWith(HOME) && !site.isLoadingMainFrame()) {
+            Object.assign(state.courses, { loading: true, failed: false });
+            site.mainFrame.send('site:read-courses');
+          } else {
+            wantCourses = true;
+            Object.assign(state.courses, { loading: true, failed: false });
+            load(HOME);
+          }
+          break;
+        case 'sign-out': return signOut();
+        case 'download':
+        case 'download-sound': {
+          const course = this.courseOf(value);
+          if (course) download(course, course.sessions.find((item) => item.url === value), name === 'download' ? 'video' : 'sound');
+          break;
+        }
+        case 'download-all': {
+          const course = items.find((item) => item.id === value);
+          course?.sessions?.filter((item) => !item.saved.video).forEach((item) => download(course, item, 'video'));
+          break;
+        }
+        case 'play': if (this.courseOf(value)) playSession(value); break;
+        case 'pause': downloads.pause(value); break;
+        case 'resume': downloads.resume(value); break;
+        case 'cancel': downloads.cancel(value); break;
+        case 'retry': downloads.retry(value); break;
+        case 'server-sign-in': if (downloads.find(value)?.signIn) signInToServer(downloads.find(value).url); break;
+        // Saved files, by the address of their session: the page never names a file itself.
+        case 'open-file':
+        case 'show': {
+          const file = files.get(value) || downloads.fileOf(value);
+          if (file) name === 'show' ? shell.showItemInFolder(file) : shell.openPath(file);
+          break;
+        }
+        case 'folder': shell.openPath(app.getPath('downloads')); break;
+        case 'log': return downloads.find(value)?.log.join('\n') ?? '';
+        case 'credit': openExternal(CREDIT); break;
+        case 'contact': openExternal(CONTACT); break;
+        default: return false;
+      }
+      sendState();
+      return true;
+    },
+  };
+
+  /** Asks before unfinished downloads are lost. */
+  const mayStopDownloads = (detail, stop) => {
+    const count = downloads.active.length;
+    if (!count) return true;
+    const choice = dialog.showMessageBoxSync(win, {
+      type: 'question',
+      message: `${new Intl.NumberFormat('fa-IR').format(count)} دانلود هنوز تمام نشده است`,
+      detail,
+      buttons: ['ادامهٔ دانلود', stop],
+      defaultId: 0,
+      cancelId: 0,
+    });
+    if (choice === 0) return false;
+    downloads.cancelAll();
+    return true;
+  };
+
+  async function signOut() {
+    if (!mayStopDownloads('با خروج از حساب این دانلودها لغو می‌شوند.', 'لغو و خروج')) return true;
+    account.forget();
+    for (const window of signInWindows.values()) window.close();
+    Object.assign(state, { mode: 'start', courses: noCourses(), opened: null, known: false });
+    wantCourses = true;
+    sendState();
+    await session.fromPartition(PORTAL_PARTITION).clearStorageData();
+    load(HOME);
+    return true;
+  }
+
+  win.on('focus', () => { markSaved(); sendState(); }); // files may have been moved or deleted meanwhile
+  win.on('close', (event) => {
+    if (!mayStopDownloads('با بستن برنامه این دانلودها لغو می‌شوند.', 'لغو و بستن برنامه')) event.preventDefault();
+  });
+  // One window is the whole app: hidden conversions must not keep it running.
+  win.on('closed', () => {
+    main = null;
+    sendState = () => {};
+    if (!site.isDestroyed()) site.close();
+    app.quit();
+  });
+
+  win.loadURL('app://shell/shell.html');
+  load(HOME);
+}
+
+// ---------------------------------------------------------------- messages from pages
+
+const frameUrl = (event) => event.senderFrame?.url || '';
+const isAppPage = (event, host) => frameUrl(event).startsWith(`app://${host}/`);
+const text = (value, length) => String(value ?? '').replace(/\s+/g, ' ').trim().slice(0, length);
+
+const noCourses = () => ({ items: [], loading: true, failed: false });
+
+/** Sessions from a page of the portal. Their titles become file names, so no two may be the same. */
+function cleanSessions(list) {
+  const titles = new Set();
+  return (Array.isArray(list) ? list : []).slice(0, 500).flatMap((item) => {
+    const url = recordingUrl(item?.url);
+    const full = text(item?.title, 200);
+    if (!url || !full) return [];
+    let title = full;
+    for (let n = 2; titles.has(title); n++) title = `${full} - ${n}`;
+    titles.add(title);
+    return [{ url, title, name: text(item.name, 200) || title, date: text(item.date, 40), minutes: text(item.minutes, 10), saved: { video: false, sound: false } }];
+  });
+}
+
+/** A recording address from a page, or null. Always https, like the extension. */
+function recordingUrl(raw) {
+  try {
+    const url = new URL(String(raw));
+    url.protocol = 'https:';
+    return isPortalUrl(url.href) ? url.href : null;
+  } catch {
+    return null;
+  }
+}
+
+ipcMain.handle('site:style', (event) => (isPortalPage(frameUrl(event)) ? stylesFor(frameUrl(event)) : null));
+
+ipcMain.handle('site:download-session', (event, message) => {
+  if (!isPortalUrl(frameUrl(event))) return { ok: false, error: 'صفحه مجاز نیست' };
+  const url = recordingUrl(message?.url);
+  if (!url) return { ok: false, error: 'نشانی جلسه مجاز نیست' };
+  downloads.add({ url, title: text(message.title, 200) || 'session', course: main?.courseOf(url)?.title });
+  return { ok: true };
+});
+
+ipcMain.on('site:sessions', (event, message) => {
+  if (main?.isSite(event.sender) && isPortalUrl(frameUrl(event)) && message) main.sessionsSeen(message);
+});
+ipcMain.on('site:courses', (event, message) => {
+  if (main?.isSite(event.sender) && frameUrl(event).startsWith(HOME) && message) main.coursesSeen(message);
+});
+
+ipcMain.on('site:login', (event, message) => {
+  if (main?.isSite(event.sender) && modeFor(frameUrl(event)) === 'login') main.loginSeen(Boolean(message?.found), Number(message?.height));
+});
+
+/** Whose sign-in page has sent this message? Only the page of a window itself counts, never a frame in it. */
+const signInPage = (event) => (event.senderFrame === event.sender.mainFrame ? signInPlace(frameUrl(event)) : null);
+
+// What the user has just sent to the portal. It is kept only once the portal has opened.
+ipcMain.on('site:typed', (event, message) => {
+  if (signInPage(event) !== 'portal' || !main?.isSite(event.sender)) return;
+  const [user, password] = [message?.user, message?.password].map((value) => String(value ?? '').slice(0, 200));
+  account.typed = user && password ? { user, password } : null;
+});
+
+// A sign-in page is open and asks whether the app can fill it in.
+ipcMain.handle('site:account', (event, needsMore) => {
+  const place = signInPage(event);
+  if (!place || (place === 'portal' && !main?.isSite(event.sender))) return null;
+  const { host } = new URL(frameUrl(event));
+  const answer = account.request(host, event.sender.id, needsMore === true);
+  if (place === 'portal') {
+    account.typed = null; // the form is back, so that was not accepted
+    if (account.refused.has(host)) account.forget();
+  } else if (!answer?.send) {
+    const win = signInWindows.get(host);
+    if (win?.webContents === event.sender) win.show();
+  }
+  return answer;
+});
+ipcMain.on('site:server-open', (event) => {
+  if (signInPage(event) !== 'server') return;
+  account.accept(new URL(frameUrl(event)).host, event.sender.id);
+  serverOpened.add(event.sender.id);
+});
+
+ipcMain.handle('shell:command', (event, name, value) => (isAppPage(event, 'shell') && main ? main.command(name, value) : false));
+ipcMain.on('shell:slot', (event, slot) => { if (isAppPage(event, 'shell')) main?.setSlot(slot); });
+ipcMain.on('converter:message', (event, type, value) => {
+  if (isAppPage(event, 'converter')) downloads.receive(event.sender, type, value);
+});
+
+// ---------------------------------------------------------------- menu
+
+function buildMenu() {
+  const onSite = (action) => (_item, win) => {
+    if (win && win === main?.win) main.command(action);
+    else if (win && action === 'reload') win.webContents.reload();
+    else if (win?.webContents.navigationHistory.canGoBack()) win.webContents.navigationHistory.goBack();
+  };
+  return Menu.buildFromTemplate([
+    ...(process.platform === 'darwin' ? [{
+      label: app.name,
+      submenu: [
+        { role: 'about', label: 'دربارهٔ برنامه' }, { type: 'separator' },
+        { role: 'hide', label: 'پنهان کردن' }, { role: 'hideOthers', label: 'پنهان کردن بقیه' }, { type: 'separator' },
+        { role: 'quit', label: 'خروج' },
+      ],
+    }] : []),
+    {
+      label: 'ویرایش',
+      submenu: [
+        { role: 'undo', label: 'واگرد' }, { role: 'redo', label: 'از نو' }, { type: 'separator' },
+        { role: 'cut', label: 'برش' }, { role: 'copy', label: 'کپی' }, { role: 'paste', label: 'چسباندن' }, { role: 'selectAll', label: 'انتخاب همه' },
+      ],
+    },
+    {
+      label: 'نمایش',
+      submenu: [
+        { label: 'بازگشت', accelerator: 'CmdOrCtrl+[', click: onSite('back') },
+        { label: 'بارگذاری دوباره', accelerator: 'CmdOrCtrl+R', click: onSite('reload') },
+        { type: 'separator' }, { role: 'togglefullscreen', label: 'تمام‌صفحه' },
+      ],
+    },
+    { label: 'پنجره', submenu: [{ role: 'minimize', label: 'کوچک کردن' }, { role: 'close', label: 'بستن' }] },
+  ]);
+}
+
+// ---------------------------------------------------------------- start
+
+if (!app.requestSingleInstanceLock()) {
+  app.quit();
+} else {
+  app.on('second-instance', () => {
+    if (!main) return;
+    if (main.win.isMinimized()) main.win.restore();
+    main.win.focus();
+  });
+
+  app.whenReady().then(() => {
+    account = new Account(path.join(app.getPath('userData'), 'account'));
+    // Registered on the default session only, so university pages cannot reach app:// at all.
+    session.defaultSession.protocol.handle('app', handleAppRequest);
+    session.defaultSession.on('will-download', (_event, item, contents) => downloads.save(item, contents));
+    session.defaultSession.setPermissionRequestHandler((_contents, _permission, allow) => allow(false));
+    session.fromPartition(PORTAL_PARTITION)
+      .setPermissionRequestHandler((_contents, permission, allow) => allow(permission === 'fullscreen'));
+    Menu.setApplicationMenu(buildMenu());
+    nativeTheme.on('updated', () => main?.win.setBackgroundColor(background()));
+    createMainWindow();
+  });
+}
