@@ -56,12 +56,13 @@
   #start { @apply items-center gap-4 max-w-60; }
 
   /* sign in */
-  #login { @apply content-center justify-center items-center gap-16 px-8; grid-template-columns: minmax(0, 320px) minmax(0, 400px); }
+  #login { @apply relative content-center justify-center items-center gap-16 px-8; grid-template-columns: minmax(0, 320px) minmax(0, 400px); }
   .intro h1 { @apply text-2xl leading-10; }
   .intro ul { @apply mt-6 flex flex-col gap-4; }
   .intro li { @apply flex items-center gap-3 text-base leading-7; }
   .intro li .icon { @apply size-10 p-2.5 rounded-xl bg-accent-soft text-accent-soft-foreground; }
   .intro .credit { @apply mt-8; }
+  #login .look { @apply absolute top-3.5 end-4; }
   .form { @apply gap-4 p-6; }
   .form h2 { @apply text-base leading-7; }
   .form .slot { @apply h-60; }
@@ -88,6 +89,7 @@
   .filter[aria-pressed="true"] { --chip-bg: var(--accent); --chip-fg: var(--accent-foreground); }
   .filter .count { @apply opacity-70; }
   .filter[aria-pressed="true"] .count { @apply opacity-100; }
+  :root[data-theme="light"] .look .icon:last-child, :root[data-theme="dark"] .look .icon:first-child { @apply hidden; }
   .tools { @apply ms-auto flex items-center gap-1 -me-2; }
   #refresh[aria-busy="true"] .icon { animation: turn 1.2s linear infinite; }
 
@@ -152,6 +154,7 @@
   .popover:popover-open { animation: heroui-overlay-enter-95-ny 150ms var(--ease-smooth); }
   .menu-item { @apply cursor-pointer text-start text-sm rounded-xl; }
   .menu-item .icon { @apply text-muted; }
+  .menu-item .check { @apply ms-auto text-accent; }
   .menu-item:focus { @apply bg-default outline-none; }
   .menu-item--danger, .menu-item--danger .icon { @apply text-danger; }
   .menu hr { @apply my-1 mx-2 border-separator; }

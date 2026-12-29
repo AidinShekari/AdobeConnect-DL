@@ -41,6 +41,16 @@ suite('account', async ({ start, check, server, profile, tmp, shots, running }) 
     assert.equal(await ui.locator('.intro li').count(), 4);
     assert.equal(await ui.locator('.intro li .icon').count(), 4);
   });
+  const colours = async () => [await ui.evaluate(() => document.documentElement.dataset.theme), await site.evaluate(() => getComputedStyle(document.body).backgroundColor)].join(' ');
+  await check('light and dark can be chosen, for the app and the university form alike', async () => {
+    for (const [name, wanted] of [['تیره', 'dark rgb(24, 24, 27)'], ['روشن', 'light rgb(255, 255, 255)']]) {
+      await choose(ui.locator('#login .look'), name);
+      await until(wanted, async () => await colours() === wanted, 5000);
+      await ui.locator('#login .look').click();
+      assert.equal(await ui.locator('.menu-item[aria-checked="true"]').innerText(), name);
+      await ui.keyboard.press('Escape');
+    }
+  });
   const plainHeight = (await placement()).slot.height;
   await check('no browser parts are left', async () => {
     assert.equal(await ui.locator('input').count(), 0);
@@ -148,7 +158,7 @@ suite('account', async ({ start, check, server, profile, tmp, shots, running }) 
     await inPortal();
     const saved = await until('saved sign-in', () => fs.existsSync(account) && fs.readFileSync(account));
     assert.ok(!saved.includes(ACCOUNT.password) && !saved.includes(ACCOUNT.user));
-    assert.equal(fs.statSync(account).mode & 0o077, 0, 'no other user of the computer can read the file');
+    if (process.platform !== 'win32') assert.equal(fs.statSync(account).mode & 0o077, 0, 'no other user of the computer can read the file'); // Windows has no such modes
     assert.ok(!(await ui.content()).includes(ACCOUNT.password));
     await ui.locator('#account').click();
     assert.equal(await ui.locator('.menu-item--danger').innerText(), 'خروج و پاک‌کردن رمز');
@@ -193,6 +203,7 @@ suite('account', async ({ start, check, server, profile, tmp, shots, running }) 
     await until('portal', async () => { seen.add(await view()); return seen.has('main'); });
     assert.ok(!seen.has('login') && !seen.has('step'), [...seen].join());
     assert.equal(posts('oauth.um.ac.ir') - before, 1);
+    assert.deepEqual(await ui.evaluate(() => [state.look, document.documentElement.dataset.theme]), ['light', 'light'], 'the chosen look is kept');
     await open('ریاضی');
   });
   await check('a recording server that refuses the password gets it once; then its form comes up', async () => {

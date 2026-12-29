@@ -39,7 +39,7 @@ university's own form. The app then lists the courses and their recorded session
   To test a packaged copy: `node test/run.js "<path to the executable>"`.
 - `npm run dist` builds the Windows installer, the Windows ZIP and both Mac disk images into `dist/`. Works on macOS without Wine.
 - `.github/workflows/windows.yml` takes the Windows files of a release (also of a draft), scans them with Microsoft Defender,
-  installs the app on a real Windows and runs `npm test` against it. Start it with `gh workflow run windows.yml -f tag=v1.2.2`.
+  installs the app on a real Windows and runs `npm test` against it. Start it with `gh workflow run windows.yml -f tag=v1.3.0`.
 
 ## How the real site behaves (seen on 2026-12-29)
 
@@ -58,6 +58,7 @@ system offers no encryption it stays in memory. It is typed in two places only: 
 ## Where things are
 
 - `src/main.js`: the window, the university page inside it, and the bridge that fetches recordings with the sign-in cookies.
+- The look (light, dark, like the system) is Electron's `nativeTheme`, kept in `look` in the app's data folder.
 - `src/account.js`: the kept password, and where and how often it may be used.
 - `src/shell/`: the app's own screens. One list holds the classes and their downloads; every session shows one state. `src/site-style.js` and `src/preload-site.js`: what is added to and read from university pages.
 - `src/downloads.js`: the queue; two classes at a time, each in a hidden window that runs `src/converter/`.

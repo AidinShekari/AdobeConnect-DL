@@ -4,7 +4,7 @@ on:
   workflow_dispatch:
     inputs:
       tag:
-        description: Release to check, such as v1.2.2 (a draft works too)
+        description: Release to check, such as v1.3.0 (a draft works too)
         required: true
 
 permissions:

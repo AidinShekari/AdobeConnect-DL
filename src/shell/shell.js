@@ -124,7 +124,7 @@ popover.append(menu);
 document.body.append(popover);
 let menuOwner = null;
 
-/** entries: { icon, text, run, danger }, or null for a line between two groups. */
+/** entries: { icon, text, run, danger, chosen }, or null for a line between two groups. chosen: true or false where one of several holds. */
 function openMenu(owner, entries) {
   menuOwner = owner;
   menu.replaceChildren(...entries.map((entry) => {
@@ -133,9 +133,15 @@ function openMenu(owner, entries) {
       popover.hidePopover();
       entry.run();
     });
-    el.setAttribute('role', 'menuitem');
+    el.setAttribute('role', entry.chosen === undefined ? 'menuitem' : 'menuitemradio');
     el.tabIndex = -1;
     el.append(icon(entry.icon), make('span', '', entry.text));
+    if (entry.chosen !== undefined) el.setAttribute('aria-checked', String(entry.chosen));
+    if (entry.chosen) {
+      const check = icon('check');
+      check.classList.add('check');
+      el.append(check);
+    }
     return el;
   }));
   popover.showPopover();
@@ -143,7 +149,7 @@ function openMenu(owner, entries) {
   const { width, height } = popover.getBoundingClientRect();
   popover.style.left = `${Math.max(8, Math.min(innerWidth - width - 8, at.left))}px`;
   popover.style.top = `${at.bottom + 4 + height < innerHeight ? at.bottom + 4 : Math.max(8, at.top - height - 4)}px`;
-  $('.menu-item', menu).focus();
+  ($('[aria-checked="true"]', menu) || $('.menu-item', menu)).focus();
 }
 popover.addEventListener('toggle', (event) => {
   const open = event.newState === 'open';
@@ -627,6 +633,8 @@ menuButton($('#account'), () => [
   null,
   { icon: 'leave', text: state.known ? 'خروج و پاک‌کردن رمز' : 'خروج از حساب', run: () => run('sign-out'), danger: true },
 ]);
+$$('.look').forEach((el) => menuButton(el, () => [['light', 'sun', 'روشن'], ['dark', 'moon', 'تیره'], ['system', 'system', 'مطابق سیستم']]
+  .map(([look, name, text]) => ({ icon: name, text, chosen: state.look === look, run: () => run('look', look) }))));
 $$('[data-tab]').forEach((el) => el.addEventListener('click', () => openTab(el.dataset.tab)));
 $$('[data-run]').forEach((el) => el.addEventListener('click', () => run(el.dataset.run, false)));
 $('#show-all').addEventListener('click', () => { filter = 'all'; render(); });

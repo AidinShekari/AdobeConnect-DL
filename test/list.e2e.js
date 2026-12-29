@@ -43,11 +43,11 @@ suite('list', async ({ start, check, server, running }) => {
     await until('no tooltip', async () => !await tip.isVisible());
     await ui.locator('.filter[data-filter="all"]').focus();
     const tips = [];
-    for (let i = 0; i < 9; i++) {
+    for (let i = 0; i < 10; i++) {
       await ui.keyboard.press('Tab');
       if (await tip.isVisible()) tips.push(await tip.textContent());
     }
-    assert.deepEqual(tips.slice(0, 7), ['به‌روزرسانی فهرست', 'پوشهٔ دانلودها', 'حساب', 'دانلود همهٔ جلسه‌های این درس', 'پخش آنلاین', 'دانلود فقط صدا', 'دانلود']);
+    assert.deepEqual(tips.slice(0, 8), ['به‌روزرسانی فهرست', 'پوشهٔ دانلودها', 'ظاهر', 'حساب', 'دانلود همهٔ جلسه‌های این درس', 'پخش آنلاین', 'دانلود فقط صدا', 'دانلود']);
   });
   await check('the menu works with the keyboard and gives the focus back', async () => {
     await ui.locator('#account').focus();

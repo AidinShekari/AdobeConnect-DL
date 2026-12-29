@@ -142,6 +142,21 @@ function handleAppRequest(request) {
 
 // ---------------------------------------------------------------- windows
 
+// Light, dark or like the system. It holds for the app's own pages and for those of the university, which ask for the same thing.
+const LOOKS = ['light', 'dark', 'system'];
+const lookFile = () => path.join(app.getPath('userData'), 'look');
+function readLook() {
+  try {
+    const look = fs.readFileSync(lookFile(), 'utf8');
+    if (LOOKS.includes(look)) nativeTheme.themeSource = look;
+  } catch { /* never chosen */ }
+}
+function setLook(look) {
+  if (!LOOKS.includes(look)) return;
+  nativeTheme.themeSource = look;
+  try { fs.writeFileSync(lookFile(), look); } catch { /* it then holds until the app is closed */ }
+}
+
 const background = () => (nativeTheme.shouldUseDarkColors ? '#060607' : '#f5f5f5');
 
 function openExternal(url) {
@@ -181,6 +196,7 @@ function guardSite(contents) {
       overrideBrowserWindowOptions: {
         // Small windows, like the sign-in page's on-screen keyboard, keep the size the page asked for.
         ...(/\bwidth=/.test(features) ? {} : { width: 1200, height: 800 }),
+        useContentSize: true, // a page means the size without the window's borders, which Windows has at the sides too
         autoHideMenuBar: true,
         webPreferences: sitePreferences(),
       },
@@ -314,6 +330,7 @@ function createMainWindow() {
     savedAt = finished;
     win.webContents.send('shell:state', {
       ...state,
+      look: nativeTheme.themeSource,
       loading: site.isLoadingMainFrame(),
       canGoBack: site.navigationHistory.canGoBack(),
       title: site.getTitle(),
@@ -485,6 +502,7 @@ function createMainWindow() {
         }
         case 'folder': shell.openPath(app.getPath('downloads')); break;
         case 'log': return downloads.find(value)?.log.join('\n') ?? '';
+        case 'look': setLook(value); break;
         case 'credit': openExternal(CREDIT); break;
         case 'contact': openExternal(CONTACT); break;
         default: return false;
@@ -678,6 +696,7 @@ if (!app.requestSingleInstanceLock()) {
   });
 
   app.whenReady().then(() => {
+    readLook();
     account = new Account(path.join(app.getPath('userData'), 'account'));
     // Registered on the default session only, so university pages cannot reach app:// at all.
     session.defaultSession.protocol.handle('app', handleAppRequest);
