@@ -12,7 +12,7 @@ suite('unusual', async ({ start, check, server, physics, file }) => {
   await started.enter();
 
   await open('فیزیک');
-  const unusual = ['جلسه ۵', 'جلسه ۶', 'جلسه ۷', 'جلسه ۸', 'جلسه ۹', 'وب‌کم کنار', 'فقط وب‌کم'];
+  const unusual = ['جلسه ۵', 'جلسه ۶', 'جلسه ۷', 'جلسه ۸', 'جلسه ۹', 'وب‌کم کنار', 'فقط وب‌کم', 'نوشتن روی PDF'];
   // The first two find out at the same time that the recording server wants its own sign-in. Its refusals come so late
   // that the sign-in is already done when the last of them arrives.
   server.control.late = 1500;
@@ -122,6 +122,18 @@ suite('unusual', async ({ start, check, server, physics, file }) => {
     near(pixel(f, 2, 4, 4), [0, 128, 0], 'the camera fills the picture');
     for (const t of [7.5, 10.5]) near(pixel(f, t, 4, 4), [17, 24, 39], 'then the name of the class');
     assert.match(await details('فقط وب‌کم'), /وب‌کم خوانده نشد/);
+  });
+  await check('what the teacher writes on a PDF is where it was written, on pages of every size', async () => {
+    const f = file('نوشتن روی PDF');
+    const white = [255, 255, 255];
+    near(pixel(f, 1, 560, 399), [255, 0, 0], 'page 1, 720×540, before the line');
+    near(pixel(f, 3, 560, 399), white, 'the line');
+    near(pixel(f, 3, 225, 225), [255, 0, 0], 'nothing nearer to the corner');
+    near(pixel(f, 4.6, 640, 512), [0, 128, 0], 'page 2, 595×842, without the line of page 1');
+    near(pixel(f, 6.5, 640, 512), white, 'its own line');
+    near(pixel(f, 6.5, 430, 512), [0, 128, 0], 'which starts where it should');
+    near(pixel(f, 10.5, 1060, 666), white, 'page 3, 960×540');
+    near(pixel(f, 10.5, 600, 375), [0, 0, 255], 'and nothing else on it');
   });
   await shot('notes');
   await check('what is known about a saved class survives a restart of the page', async () => {

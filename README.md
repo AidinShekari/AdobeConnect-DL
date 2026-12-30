@@ -69,6 +69,8 @@ system offers no encryption it stays in memory. It is typed in two places only: 
 - `planStage` replays the events of the recording and decides what is on the stage in every tenth or fifth of a second.
 - The picture is encoded in independent pieces on up to four processor cores. Every picture keeps its own time, so only changes
   are encoded: most pictures of a shared screen are exactly like the one before.
+- Pen strokes on a PDF are in points of the page they are on, so every page is drawn with its own size. On slides the size comes
+  from the index or the SWF file, on a whiteboard from its own events.
 - The teacher's camera has the whole picture while nothing else is shown, and a column on the right of slides or screen otherwise.
   The video is then larger, so that nothing is covered or loses its sharpness. Who is the teacher comes from the roles in the
   index. A student's camera is only shown in a class where the teacher never had one on. `chooseCameras`, `encodeCamera`.

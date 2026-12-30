@@ -35,6 +35,17 @@ const NO_FILL = 268435454;
 /** Where the reader is in a PDF: from page `top` (scrolled by topPart) to page `bottom` (visible up to bottomPart). */
 const memento = (top, topPart, bottom, bottomPart) => `|rotn-0|tPgNum-${top}|bPgNum-${bottom}|tPgPct-${topPart}|tLOff-41|tROff-57|bPgPct-${bottomPart}|AR-1.33|zmSt-NaN|zmR-0.7322`;
 
+// ---- PDF --------------------------------------------------------------------------------------
+/** A PDF of coloured pages in different sizes: [[width, height, [red, green, blue]]], in points. */
+function pdfOfPages(pages) {
+  const fills = pages.map(([w, h, rgb]) => `${rgb.map((v) => v / 255).join(' ')} rg 0 0 ${w} ${h} re f`);
+  const objects = ['<</Type/Catalog/Pages 2 0 R>>', `<</Type/Pages/Count ${pages.length}/Kids[${pages.map((_, i) => 3 + 2 * i + ' 0 R').join(' ')}]>>`,
+    ...pages.flatMap(([w, h], i) => [`<</Type/Page/Parent 2 0 R/MediaBox[0 0 ${w} ${h}]/Contents ${4 + 2 * i} 0 R>>`, `<</Length ${fills[i].length}>>stream\n${fills[i]}\nendstream`])];
+  let text = '%PDF-1.4\n';
+  const at = objects.map((object, i) => { const start = text.length; text += `${i + 1} 0 obj${object}endobj\n`; return start; });
+  return Buffer.from(`${text}xref\n0 ${at.length + 1}\n0000000000 65535 f \n${at.map((n) => String(n).padStart(10, '0') + ' 00000 n \n').join('')}trailer<</Size ${at.length + 1}/Root 1 0 R>>\nstartxref\n${text.length}\n%%EOF\n`);
+}
+
 // ---- SWF slides -------------------------------------------------------------------------------
 const le16 = (n) => { const b = Buffer.alloc(2); b.writeUInt16LE(n); return b; };
 const le32 = (n) => { const b = Buffer.alloc(4); b.writeUInt32LE(n); return b; };
@@ -229,6 +240,19 @@ function buildFiles(dir) {
     '/pface/output/cameraVoip_12_3.flv': unknown,
     '/pface/output/cameraVoip_12_4.flv': broken,
     '/pface/output/FtContent12.flv': ftContent([]),
+    // The teacher writes on PDF pages of three sizes. The strokes are in points of the page they are on.
+    '/ppen/output/indexstream.xml': indexXml({ streams: [['cameraVoip_13_2', 0]], duration: 12, files: ['FtContent13'], contents: pdfOf(8, 333, 'sizes.pdf') }),
+    '/ppen/output/cameraVoip_13_2.flv': early,
+    '/ppen/output/FtContent13.flv': ftContent([
+      [0, 'setContentSo', change('ctID', 8)],
+      [0, 'setPdfContentSo', change('memento', memento(0, 0, 1, 0.1))],
+      [2, 'set_WB_So_0', change('0', pencil(0xffffff, 100, 300, 400, 0))],
+      [4, 'setPdfContentSo', change('memento', memento(1, 0, 2, 0.1))],
+      [5, 'set_WB_So_1', change('0', pencil(0xffffff, 100, 600, 400, 0))],
+      [8, 'setPdfContentSo', change('memento', memento(2, 0, 2, 1))],
+      [9, 'set_WB_So_2', change('0', pencil(0xffffff, 700, 500, 200, 0))],
+    ]),
+    '/333/source/sizes.pdf': pdfOfPages([[720, 540, [255, 0, 0]], [595, 842, [0, 128, 0]], [960, 540, [0, 0, 255]]]),
     '/222/source/slides.pdf': pdf,
     '/pscreen/output/indexstream.xml': indexXml({ streams: [['screenshare_3_1', 0], ['cameraVoip_3_2', 3], ['screenshare_3_3', 7], ['screenshare_3_4', 8], ['screenshare_3_5', 11]], duration: 12 }),
     '/pscreen/output/screenshare_3_1.flv': screen,
@@ -248,7 +272,7 @@ const SESSIONS = [['pswf', 'جلسه ۱ - اسلاید و تخته: مقدمه/�
 // The courses of the term. SESSIONS belongs to the first one.
 const COURSES = [
   { id: '101', title: 'ریاضی عمومی 1', sessions: SESSIONS },
-  { id: '102', title: 'فیزیک 2: موج/نور', sessions: [['pslow', 'جلسه ۴ - تمرین <b>&lt;img src=x&gt;</b>'], ['pbroken', 'جلسه ۵'], ['ptwo', 'جلسه ۶'], ['pmixed', 'جلسه ۷'], ['pfree', 'جلسه ۸'], ['pcut', 'جلسه ۹'], ['pcam', 'وب‌کم کنار اسلاید'], ['pface', 'فقط وب‌کم']] },
+  { id: '102', title: 'فیزیک 2: موج/نور', sessions: [['pslow', 'جلسه ۴ - تمرین <b>&lt;img src=x&gt;</b>'], ['pbroken', 'جلسه ۵'], ['ptwo', 'جلسه ۶'], ['pmixed', 'جلسه ۷'], ['pfree', 'جلسه ۸'], ['pcut', 'جلسه ۹'], ['pcam', 'وب‌کم کنار اسلاید'], ['pface', 'فقط وب‌کم'], ['ppen', 'نوشتن روی PDF']] },
   { id: '103', title: 'کارگاه عمومی', sessions: [] },
 ];
 
@@ -335,7 +359,7 @@ async function startServer(dir) {
         const course = { ...found, sessions: found.sessions.filter(([id]) => id !== control.hidden) };
         // Columns and links as in the portal: the link is an icon, plain http, and carries no sign-in.
         return html(`<title>جلسات درس ${course.title}</title><table><thead><tr>` + ['#', 'سرور', 'عنوان جلسه', 'تاریخ جلسه', 'مدت جلسه (دقیقه)', 'عملیات'].map((h) => `<th>${h}</th>`).join('') + '</tr></thead>'
-          + course.sessions.map(([id, title], i) => `<tr><td>${i + 1}</td><td>webinar1</td><td>${title}</td><td>۱۴۰۵/۰۷/۰${'۱۲۳۴۵۶۷۸'[i]}</td><td>90</td><td><a target="_blank" href="http://webinar1.um.ac.ir/${id}/"><i class="fa">p</i></a></td></tr>`).join('') + '</table>'
+          + course.sessions.map(([id, title], i) => `<tr><td>${i + 1}</td><td>webinar1</td><td>${title}</td><td>۱۴۰۵/۰۷/۰${'۱۲۳۴۵۶۷۸۹'[i]}</td><td>90</td><td><a target="_blank" href="http://webinar1.um.ac.ir/${id}/"><i class="fa">p</i></a></td></tr>`).join('') + '</table>'
           // One more row that the first course's page adds later by itself.
           + (course.id === '101' ? `<script>document.addEventListener('DOMContentLoaded', () => setTimeout(() => document.querySelector('table').insertAdjacentHTML('beforeend',
             '<tr><td>4</td><td>webinar1</td><td>جلسهٔ دیرآمده</td><td></td><td>90</td><td><a href="https://webinar1.um.ac.ir/plate/">پخش</a></td></tr>'), 600))</script>` : ''));

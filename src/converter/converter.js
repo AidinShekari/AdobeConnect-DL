@@ -530,7 +530,7 @@ async function loadSlides({ origin, base, presId, pdfUrl }) {
           canvas.width = Math.round(viewport.width);
           canvas.height = Math.round(viewport.height);
           await page.render({ canvasContext: canvas.getContext('2d'), viewport }).promise;
-          return canvas;
+          return Object.assign(canvas, { stage: { width, height } }); // strokes on a PDF are in points of their page
         },
       };
     } catch (e) { log('PDF خوانده نشد: ' + e.message); }
@@ -615,9 +615,9 @@ function drawPicture({ shapes, size, empty }, image, canvasWidth, canvasHeight, 
     const dw = image.width * scale, dh = image.height * scale;
     ctx.drawImage(image, (room - dw) / 2, (canvasHeight - dh) / 2, dw, dh);
   }
-  // The strokes lie on the slide exactly as the slide lies on the picture. 1707×960 is the extension's measure for a
-  // document that does not give its size.
-  const { width, height } = [size, image?.stage].find((known) => known?.width > 100 && known.height > 100) || { width: 1707, height: 960 };
+  // The strokes lie on the slide exactly as the slide lies on the picture. Only a page that could not be read has no
+  // size. Then it is taken for a usual PDF of slides.
+  const { width, height } = [size, image?.stage].find((known) => known?.width > 100 && known.height > 100) || { width: 960, height: 540 };
   const scale = Math.min(room / width, canvasHeight / height);
   ctx.setTransform(scale, 0, 0, scale, (room - width * scale) / 2, (canvasHeight - height * scale) / 2);
   ctx.lineCap = 'round'; ctx.lineJoin = 'round';
