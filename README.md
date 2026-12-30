@@ -39,7 +39,7 @@ university's own form. The app then lists the courses and their recorded session
   To test a packaged copy: `node test/run.js "<path to the executable>"`.
 - `npm run dist` builds the Windows installer, the Windows ZIP and both Mac disk images into `dist/`. Works on macOS without Wine.
 - `.github/workflows/windows.yml` takes the Windows files of a release (also of a draft), scans them with Microsoft Defender,
-  installs the app on a real Windows and runs `npm test` against it. Start it with `gh workflow run windows.yml -f tag=v1.3.0`.
+  installs the app on a real Windows and runs `npm test` against it. Start it with `gh workflow run windows.yml -f tag=v1.4.0`.
 
 ## How the real site behaves (seen on 2026-12-29)
 
@@ -69,9 +69,12 @@ system offers no encryption it stays in memory. It is typed in two places only: 
 - `planStage` replays the events of the recording and decides what is on the stage in every tenth or fifth of a second.
 - The picture is encoded in independent pieces on up to four processor cores. Every picture keeps its own time, so only changes
   are encoded: most pictures of a shared screen are exactly like the one before.
+- The teacher's camera has the whole picture while nothing else is shown, and a column on the right of slides or screen otherwise.
+  The video is then larger, so that nothing is covered or loses its sharpness. Who is the teacher comes from the roles in the
+  index. A student's camera is only shown in a class where the teacher never had one on. `chooseCameras`, `encodeCamera`.
 - Sound: the hum of the mains is removed, then loud and quiet speakers are brought closer together.
 - `cutEmptyEnds` removes the beginning and the end of a class if nothing happens there for more than 20 seconds: no sound, no
-  shared screen, no pen, no new slide. Five seconds stay. Silence in the middle is never touched.
+  shared screen, no camera, no pen, no new slide. Five seconds stay. Silence in the middle is never touched.
 
 ## Progress and pausing
 
@@ -86,6 +89,9 @@ system offers no encryption it stays in memory. It is typed in two places only: 
 - If only a part of a class was recorded, the rest cannot be recovered. The session is then marked «ضبط ناقص».
 - Where the teacher let everyone turn the pages of a PDF, the recording does not say which page was shown. The video then keeps
   one page; the whole PDF is saved beside it and the download says so.
+- One camera is shown at a time. While it is beside slides or screen, the video has five pictures a second: the camera changes
+  all the time, so every picture has to be encoded, and that takes the longest.
+- The camera was tested with made-up recordings (Sorenson H.263 and H.264). None of the real classes at hand had a camera on.
 - A photo or film the teacher opened as a separate file is not in the video. The download says so.
 - Text written with the whiteboard's text tool is not drawn. The log of each download names what was left out.
 - Whoever signs in through the government's «دولت هوشمند» has no university password in the app, so each recording server asks once.

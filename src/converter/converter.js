@@ -40,16 +40,16 @@ const clock = () => performance.now() / 1000;
 // The bar shows time: how much of the whole time has passed. What is left is the bytes still missing at the speed of
 // the connection, and the encoding still to do at the speed of this computer.
 const incoming = new Map(); // every file of this class: { got, size }, size 0 while it is not known
-const encoding = { sound: { minutes: 0, done: 0, busy: 0 }, screen: { minutes: 0, done: 0, busy: 0 }, slides: { minutes: 0, done: 0, busy: 0 } }; // busy: seconds of one encoder
+const encoding = { sound: { minutes: 0, done: 0, busy: 0 }, screen: { minutes: 0, done: 0, busy: 0 }, slides: { minutes: 0, done: 0, busy: 0 }, camera: { minutes: 0, done: 0, busy: 0 } }; // busy: seconds of one encoder
 const inWork = new Set(); // pieces that are being encoded now: { kind, minutes, share, began }
 const JOINING = 0.4; // seconds for putting the parts together and saving
 let stage = 'start'; // then "download", then "build"
 let shownShare = 0;
 let speeds = []; // [seconds, bytes so far] of the last moments
 
-// Seconds one encoder needs for a minute of sound, of shared screen, and of slides that are not a repetition. They are
-// measured again with every class, because computers differ.
-const PACE = { sound: 0.12, screen: 2.4, slides: 1.3 };
+// Seconds one encoder needs for a minute of sound, of shared screen, of slides that are not a repetition, and of anything
+// with a camera. They are measured again with every class, because computers differ.
+const PACE = { sound: 0.12, screen: 2.4, slides: 1.3, camera: 5.5 };
 try {
   for (const [kind, value] of Object.entries(JSON.parse(localStorage.getItem('pace')) || {})) if (kind in PACE && value > 0.01 && value < 200) PACE[kind] = value;
 } catch { /* the numbers above will do */ }
@@ -115,7 +115,7 @@ function secondsLeft() {
     if (now - since < 1 || received() === bytes) return null;
     loading = missing / ((received() - bytes) / (now - since));
   }
-  return loading + Math.max(encodingLeft('sound'), (encodingLeft('screen') + encodingLeft('slides')) / ENCODERS) + JOINING;
+  return loading + Math.max(encodingLeft('sound'), (encodingLeft('screen') + encodingLeft('slides') + encodingLeft('camera')) / ENCODERS) + JOINING;
 }
 
 function report() {
@@ -318,8 +318,11 @@ async function encodeSound(audios, total) {
 // The picture is encoded in pieces that start with a complete picture and need nothing from each other, so they can be
 // made in any order on any core. All of them use the same settings, because one MP4 file describes its picture only once.
 // smpte170m is how Flash stores colours. So a shared screen needs no conversion, which was slow and made white grey.
-const x264 = (starts) => ['-vsync', 'vfr', '-c:v', 'libx264', '-preset', 'veryfast', '-bf', '0', '-g', '1000', '-sc_threshold', '0', '-x264-params', 'force-cfr=1',
+const x264 = (starts, more = '') => ['-vsync', 'vfr', '-c:v', 'libx264', '-preset', 'veryfast', '-bf', '0', '-g', '1000', '-sc_threshold', '0', '-x264-params', 'force-cfr=1' + more,
   '-force_key_frames', starts, '-colorspace', 'smpte170m', '-color_primaries', 'bt709', '-color_trc', 'bt709', 'out.flv'];
+
+// Around a camera nothing moves. Looking less closely there halves the work and changes neither size nor quality.
+const QUICK = ':me=dia:subme=0:trellis=0:partitions=none';
 
 /** What the encoder made: { header, frames: [{ time, key, data }] }. */
 function readEncoded(file) {
@@ -376,6 +379,7 @@ function saveFiles(files) {
 // ---- what is on the stage, and when ---------------------------------------------------------------
 
 const [WIDTH, HEIGHT] = [1280, 720];
+const COLUMN = 0.2; // of the width, for the camera beside what is shown. So it never covers what the teacher writes.
 const SECONDS = 10; // from one complete picture to the next: players can jump to these at once
 const SCREEN_PIECE = 60; // a shared screen is encoded in pieces of a minute
 
@@ -388,6 +392,20 @@ function screenRate(screens) {
   }));
   const counts = [...perSecond.values()].sort((a, b) => a - b);
   return counts[Math.floor(counts.length * 0.95)] > 6 ? 10 : 5;
+}
+
+/** One person is seen at a time: the teacher, if the teacher ever had a camera on. Otherwise who had it on for longest. */
+function chooseCameras(parts, roles) {
+  const cameras = parts.flatMap((part) => cameraClips(part).map((clip) => ({ ...clip, rank: { owner: 0, presenter: 1 }[roles[part.name]] ?? 2 })));
+  const best = Math.min(...cameras.map((camera) => camera.rank));
+  return cameras.filter((camera) => camera.rank === best).sort((a, b) => (a.end - a.start) - (b.end - b.start));
+}
+
+/** The number of the visible camera at every tick, or -1. Of two at the same time the longer one, which is the last here. */
+function planCameras(cameras, ticks, fps) {
+  const faces = new Int16Array(ticks).fill(-1);
+  cameras.forEach(({ start, end }, i) => faces.fill(i, Math.round(start * fps), Math.round(end * fps)));
+  return faces;
 }
 
 /** The files the teacher really showed, and which content number belongs to which of them. */
@@ -410,7 +428,7 @@ function listDocuments({ presId, pdfUrl, contents }, { contentChanges, pdfUrl: l
  * What the video shows at every moment. Each tick holds the number of a drawn picture (a slide or whiteboard page
  * with everything written on it so far), or -1, -2, … for the first, second, … part of a shared screen.
  */
-function planStage(events, { total, fps, decks, files, fileOf, contents, screens }) {
+function planStage(events, { ticks: length, faces, fps, decks, files, fileOf, contents, screens }) {
   const tickOf = (seconds) => Math.round(seconds * fps);
   const firstPicture = (part) => part.start + part.tags[0].time / 1000;
   const of = (kind, list) => list.map((event) => ({ ...event, kind }));
@@ -459,10 +477,10 @@ function planStage(events, { total, fps, decks, files, fileOf, contents, screens
     const parts = byTime ? screens : partsOf(content);
     if (!parts.length) return null;
     const screen = parts.findLast((part) => tickOf(firstPicture(part)) <= tick) || parts[0];
-    return !byTime || nothingElse || (tick >= tickOf(screen.start) && tick <= tickOf(screen.end)) ? screen : null;
+    return !byTime || (nothingElse && faces[tick] < 0) || (tick >= tickOf(screen.start) && tick <= tickOf(screen.end)) ? screen : null;
   };
 
-  const ticks = new Int32Array(Math.max(1, tickOf(total)));
+  const ticks = new Int32Array(length);
   const pictures = new Map();
   const views = []; // every change of slide, board or screen: { at, name }
   for (let tick = 0, next = 0; tick < ticks.length; tick++) {
@@ -481,6 +499,7 @@ function planStage(events, { total, fps, decks, files, fileOf, contents, screens
       const { first, count } = decks[file];
       pictures.set(key, {
         number: pictures.size,
+        empty: !board && decks[file] === titleCard && !shapes.size, // then a camera gets the whole picture
         shapes: [...shapes.values()],
         slide: board ? null : { file, index: Math.max(0, Math.min(count - 1, slides[file] - first)) },
         // The units of the strokes. PDF files give 100×100 there, which says nothing.
@@ -503,10 +522,10 @@ async function loadSlides({ origin, base, presId, pdfUrl }) {
       log('PDF خوانده شد: ' + pdf.numPages + ' صفحه');
       return {
         source: 'pdf', first: 0, count: pdf.numPages, original: data,
-        async draw(index) {
+        async draw(index, wide = WIDTH) {
           const page = await pdf.getPage(index + 1);
           const { width, height } = page.getViewport({ scale: 1 });
-          const viewport = page.getViewport({ scale: Math.min(WIDTH / width, 2 * HEIGHT / height) });
+          const viewport = page.getViewport({ scale: Math.min(wide / width, 2 * HEIGHT / height) });
           const canvas = document.createElement('canvas');
           canvas.width = Math.round(viewport.width);
           canvas.height = Math.round(viewport.height);
@@ -540,13 +559,15 @@ async function loadSlides({ origin, base, presId, pdfUrl }) {
   return null;
 }
 
+const DARK = '#111827';
 /** For a class without any picture: its name on a plain page. */
 const titleCard = {
   source: 'none', first: 0, count: 1,
-  async draw() {
-    const canvas = document.createElement('canvas'); canvas.width = WIDTH; canvas.height = HEIGHT;
+  async draw(_index, wide = WIDTH) {
+    const canvas = document.createElement('canvas'); canvas.width = wide; canvas.height = Math.round(HEIGHT * wide / WIDTH);
     const g = canvas.getContext('2d');
-    g.fillStyle = '#111827'; g.fillRect(0, 0, WIDTH, HEIGHT);
+    g.scale(wide / WIDTH, wide / WIDTH);
+    g.fillStyle = DARK; g.fillRect(0, 0, WIDTH, HEIGHT);
     await document.fonts.load('36px Vazirmatn', title);
     g.fillStyle = '#fff'; g.font = '36px Vazirmatn'; g.textAlign = 'center';
     g.fillText(title, WIDTH / 2, HEIGHT / 2, WIDTH - 120);
@@ -584,23 +605,24 @@ function remember(limit, make) {
   };
 }
 
-function drawPicture({ shapes, size }, image) {
-  const canvas = document.createElement('canvas'); canvas.width = WIDTH; canvas.height = HEIGHT;
+/** room is how much of the width is for the slide. The rest, on the right, stays free for the camera. */
+function drawPicture({ shapes, size, empty }, image, canvasWidth, canvasHeight, room) {
+  const canvas = document.createElement('canvas'); canvas.width = canvasWidth; canvas.height = canvasHeight;
   const ctx = canvas.getContext('2d', { willReadFrequently: true });
-  ctx.fillStyle = '#fff'; ctx.fillRect(0, 0, WIDTH, HEIGHT);
+  ctx.fillStyle = empty ? DARK : '#fff'; ctx.fillRect(0, 0, canvasWidth, canvasHeight);
   if (image) {
-    const scale = Math.min(WIDTH / image.width, HEIGHT / image.height);
+    const scale = Math.min(room / image.width, canvasHeight / image.height);
     const dw = image.width * scale, dh = image.height * scale;
-    ctx.drawImage(image, (WIDTH - dw) / 2, (HEIGHT - dh) / 2, dw, dh);
+    ctx.drawImage(image, (room - dw) / 2, (canvasHeight - dh) / 2, dw, dh);
   }
   // The strokes lie on the slide exactly as the slide lies on the picture. 1707×960 is the extension's measure for a
   // document that does not give its size.
   const { width, height } = [size, image?.stage].find((known) => known?.width > 100 && known.height > 100) || { width: 1707, height: 960 };
-  const scale = Math.min(WIDTH / width, HEIGHT / height);
-  ctx.setTransform(scale, 0, 0, scale, (WIDTH - width * scale) / 2, (HEIGHT - height * scale) / 2);
+  const scale = Math.min(room / width, canvasHeight / height);
+  ctx.setTransform(scale, 0, 0, scale, (room - width * scale) / 2, (canvasHeight - height * scale) / 2);
   ctx.lineCap = 'round'; ctx.lineJoin = 'round';
   for (const shape of shapes) drawShape(ctx, shape, 2 / scale);
-  return bitmap(ctx.getImageData(0, 0, WIDTH, HEIGHT));
+  return bitmap(ctx.getImageData(0, 0, canvasWidth, canvasHeight));
 }
 
 /** A BMP file of the plain pixels. Packing and unpacking PNG files took longer than encoding the video. */
@@ -669,20 +691,32 @@ function sliceScreen(screen, from, to) {
   return join(pieces);
 }
 
+const DRAWINGS = 24; // that an encoder holds at a time: each takes 4 to 6 MB of memory
+
 /**
  * Cuts the class into pieces that need nothing from each other: slides into groups of ten seconds, a shared screen
- * into minutes. A group of slides that looks exactly like an earlier one is that one, so it is encoded only once.
+ * and everything with a camera into minutes. A group of slides that looks exactly like an earlier one is that one, so
+ * it is encoded only once.
  */
-function planGroups(ticks, screens, fps) {
+function planGroups({ ticks, pictures }, { screens, cameras, faces, fps }) {
   const known = new Map();
   const order = [];
   for (let at = 0; at < ticks.length;) {
     const number = ticks[at] < 0 ? -1 - ticks[at] : null;
-    const longest = fps * (number === null ? SECONDS : SCREEN_PIECE);
+    const camera = cameras[faces[at]];
+    const alone = (tick) => ticks[tick] >= 0 && pictures[ticks[tick]].empty;
+    const longest = fps * (number === null && !camera ? SECONDS : SCREEN_PIECE);
+    const drawings = new Set();
     let length = 1;
-    while (length < longest && at + length < ticks.length && (number === null ? ticks[at + length] >= 0 : ticks[at + length] === ticks[at])) length++;
+    for (; length < longest && at + length < ticks.length; length++) {
+      const tick = at + length;
+      if (faces[tick] !== faces[at] || (number === null ? ticks[tick] < 0 : ticks[tick] !== ticks[at])) break;
+      if (camera && (alone(tick) !== alone(at) || drawings.add(ticks[tick]).size === DRAWINGS)) break;
+    }
     let group;
-    if (number === null) {
+    if (camera) {
+      group = { camera, alone: alone(at), screen: screens[number], pictures: number === null ? [...ticks.subarray(at, at + length)] : [], at, length, work: length };
+    } else if (number === null) {
       const own = [...ticks.subarray(at, at + length)];
       const key = own.join();
       group = known.get(key);
@@ -701,71 +735,124 @@ function planGroups(ticks, screens, fps) {
 }
 
 /** Encodes the whole picture and returns its single pictures in order: [{ ms, key, data, header }]. */
-async function encodePicture(ticks, { fps, width, height, pictures, decks, screens }) {
-  const order = planGroups(ticks, screens, fps);
+async function encodePicture(plan, { fps, cameraRate, width, height, decks, screens, cameras, faces }) {
+  const { pictures } = plan;
+  const order = planGroups(plan, { screens, cameras, faces, fps });
   const groups = [...new Set(order.map(({ group }) => group))];
   log(`تصویر: ${pictures.length} تصویر متفاوت، ${screens.length} بخش اشتراک صفحه، ${groups.length} گروه از ${order.length}`);
 
-  // One encoder makes several groups of slides at a time, but of not more than 24 drawings: each takes 4 MB of memory.
-  // In a short class they are fewer, so that every encoder gets some.
+  // One encoder makes several groups of slides at a time. In a short class they are fewer, so that every encoder gets some.
+  const moves = (group) => Boolean(group.screen || group.camera);
   const most = Math.min(12, Math.ceil(groups.length / ENCODERS / 2));
   const tasks = [];
   const drawings = (task) => new Set(task.flatMap((group) => group.pictures)).size;
   for (const group of groups) {
     const task = tasks.at(-1);
-    !group.screen && task && !task[0].screen && task.length < most && drawings([...task, group]) <= 24 ? task.push(group) : tasks.push([group]);
+    !moves(group) && task && !moves(task[0]) && task.length < most && drawings([...task, group]) <= DRAWINGS ? task.push(group) : tasks.push([group]);
   }
 
   const unreadable = new Set();
   const slideImage = remember(6, (key) => Promise.resolve().then(() => {
     const [file, index] = key.split(' ').map(Number);
-    return decks[file].draw(index);
+    return decks[file].draw(index, width);
   }).catch((e) => {
     unreadable.add(key);
     log('فایل و اسلاید ' + key + ' خوانده نشد: ' + e.message);
     return null;
   }));
-  const drawn = remember(4, async (number) => {
+  const beside = Math.round(width * (1 - COLUMN) / 2) * 2; // what is left for slide or screen beside a camera
+  const drawn = remember(4, async (key) => {
+    const [number, room] = key.split(' ').map(Number);
     const { slide } = pictures[number];
-    return drawPicture(pictures[number], slide && await slideImage(slide.file + ' ' + slide.index));
+    return drawPicture(pictures[number], slide && await slideImage(slide.file + ' ' + slide.index), width, height, room);
   });
+  /** Gives an encoder the pictures of these ticks as list.txt. Returns what removes them again. */
+  const writeDrawings = async (ffmpeg, shown, room) => {
+    const used = [...new Set(shown)];
+    for (const number of used) await ffmpeg.write(`p${number}.bmp`, (await drawn(number + ' ' + room)).slice());
+    let list = '';
+    for (let i = 0; i < shown.length;) {
+      let same = 1;
+      while (shown[i + same] === shown[i]) same++;
+      list += `file 'p${shown[i]}.bmp'\nduration ${same / fps}\n`;
+      i += same;
+    }
+    await ffmpeg.write('list.txt', new TextEncoder().encode(list + `file 'p${shown.at(-1)}.bmp'\n`));
+    return () => Promise.all(used.map((number) => ffmpeg.remove(`p${number}.bmp`)));
+  };
+  const DRAWN = `scale=${width}:${height}:flags=bicubic+accurate_rnd+full_chroma_int:out_color_matrix=smpte170m:out_range=tv,format=yuv420p,setsar=1,fps=${fps}`;
+  // The first tpad gives the last picture some length: without it, a piece of a single picture comes out empty.
+  const steady = (length) => `tpad=stop_mode=clone:stop_duration=1,fps=${fps}:start_time=0,tpad=stop_mode=clone:stop=-1,trim=end_frame=${length}`;
+  const fitted = (room) => `scale=${room}:${height}:force_original_aspect_ratio=decrease,pad=${width}:${height}:(${room}-iw)/2:(oh-ih)/2,format=yuv420p,setsar=1`;
 
-  const minutes = (all) => sum(all.map((group) => (group.screen ? group.length / fps : group.work))) / 60;
-  encoding.screen.minutes = minutes(groups.filter((group) => group.screen));
-  encoding.slides.minutes = minutes(groups.filter((group) => !group.screen));
-  // Shared screens come first. At the end the encoders get the small pieces, so that all of them finish together.
-  tasks.sort(([a], [b]) => Boolean(b.screen) - Boolean(a.screen));
+  let unseen = 0;
+  /** A piece with a camera: alone on the whole picture, or on the right of slide or screen. Beside them five pictures a second are enough. */
+  const encodeCamera = async (ffmpeg, piece, seconds) => {
+    const { camera, alone, screen, pictures: shown, at, length } = piece;
+    let wide, high;
+    if (camera) {
+      await ffmpeg.write('camera.flv', sliceScreen(camera, at / fps, (at + length) / fps));
+      [, wide, high] = /Video:.*?\b(\d{2,5})x(\d{2,5})\b/.exec(await ffmpeg.inspect('camera.flv')) || [];
+      if (!wide) throw new Error('ابعاد تصویر مشخص نیست');
+    }
+    const fewer = `select=not(mod(n\\,${Math.round(fps / cameraRate)}))`; // before the scaling, and without telling the encoder: its header would change
+    const encode = (inputs, filter) => ffmpeg.run([...inputs, '-filter_complex', filter + '[out]', '-map', '[out]', '-an', ...x264(`expr:gte(t,n_forced*${SECONDS})`, QUICK)], seconds);
+    // The size of a camera's picture changes in the middle of a class. That must not start the filters again.
+    const face = ['-reinit_filter', '0', '-i', 'camera.flv'];
+    const box = (boxWidth, boxHeight) => {
+      const scale = Math.min(boxWidth / wide, boxHeight / high);
+      return [wide, high].map((side) => 2 * Math.round(side * scale / 2));
+    };
+    if (alone && camera) {
+      const [w, h] = box(width, height);
+      return encode(face, `[0:v]${steady(length)},${fewer},scale=${w}:${h},pad=${width}:${height}:(ow-iw)/2:(oh-ih)/2,format=yuv420p,setsar=1`);
+    }
+    const clean = screen ? null : await writeDrawings(ffmpeg, shown, alone ? width : beside);
+    if (screen) await ffmpeg.write('screen.flv', sliceScreen(screen, at / fps, (at + length) / fps));
+    const below = screen ? `[0:v]${steady(length)},${fewer},${fitted(beside)}` : `[0:v]${DRAWN},tpad=stop_mode=clone:stop=-1,trim=end_frame=${length},${fewer}`;
+    const inputs = screen ? ['-i', 'screen.flv'] : ['-f', 'concat', '-safe', '0', '-i', 'list.txt'];
+    if (camera) {
+      const gap = 2 * Math.round(width / 400);
+      const [w, h] = box(width - beside - 2 * gap, height / 2);
+      await encode([...inputs, ...face], `${below}[below];[1:v]${steady(length)},${fewer},scale=${w}:${h},format=yuv420p,setsar=1[face];[below][face]overlay=${beside + gap}:${2 * Math.round(height / 20)}`);
+    } else await encode(inputs, below);
+    await clean?.();
+  };
+
+  const minutes = (all) => sum(all.map((group) => (moves(group) ? group.length / fps : group.work))) / 60;
+  const kindOf = (group) => (group.camera ? 'camera' : group.screen ? 'screen' : 'slides');
+  for (const kind of ['camera', 'screen', 'slides']) encoding[kind].minutes = minutes(groups.filter((group) => kindOf(group) === kind));
+  // The long pieces come first. At the end the encoders get the small ones, so that all of them finish together.
+  tasks.sort(([a], [b]) => moves(b) - moves(a));
   await encodeAll(tasks, async (ffmpeg, task) => {
     const work = sum(task.map((group) => group.work));
-    const [{ screen, at, length }] = task;
-    const encoded = encodingOf(screen ? 'screen' : 'slides', minutes(task));
+    const [{ screen, camera, at, length }] = task;
+    const encoded = encodingOf(kindOf(task[0]), minutes(task));
     const seconds = (done) => encoded.at(done * fps / work);
-    if (screen) {
+    const whole = async () => {
+      const result = readEncoded(await ffmpeg.read('out.flv'));
+      if (!result.frames[0]?.key) throw new Error('ساخت تصویر ناقص ماند');
+      return result;
+    };
+    if (camera) {
+      task[0].result = await encodeCamera(ffmpeg, task[0], seconds).then(whole).catch((e) => { // a camera that cannot be read must not cost the class
+        unseen++;
+        log('وب‌کم در ثانیهٔ ' + Math.round(at / fps) + ' خوانده نشد: ' + e.message);
+        return encodeCamera(ffmpeg, { ...task[0], camera: null }, seconds).then(whole);
+      });
+    } else if (screen) {
       // Most pictures of a shared screen are exactly like the one before. Only the changes are encoded, and one a second.
-      // The first tpad gives the last picture some length: without it, a piece of a single picture comes out empty.
       await ffmpeg.write('screen.flv', sliceScreen(screen, at / fps, (at + length) / fps));
-      await ffmpeg.run(['-i', 'screen.flv', '-an', '-vf', `tpad=stop_mode=clone:stop_duration=1,fps=${fps}:start_time=0,tpad=stop_mode=clone:stop=-1,trim=end_frame=${length},`
-        + `mpdecimate=hi=256:lo=128:frac=0.002:max=${fps - 1},`
-        + `scale=${width}:${height}:force_original_aspect_ratio=decrease,pad=${width}:${height}:(ow-iw)/2:(oh-ih)/2,format=yuv420p,setsar=1`,
+      await ffmpeg.run(['-i', 'screen.flv', '-an', '-vf', `${steady(length)},mpdecimate=hi=256:lo=128:frac=0.002:max=${fps - 1},${fitted(width)}`,
       ...x264(`expr:gte(t,n_forced*${SECONDS})`)], seconds);
-      task[0].result = readEncoded(await ffmpeg.read('out.flv'));
-      if (!task[0].result.frames[0]?.key) throw new Error('ساخت تصویر ناقص ماند');
+      task[0].result = await whole();
     } else {
       const shown = task.flatMap((group) => group.pictures);
-      const used = [...new Set(shown)];
-      for (const number of used) await ffmpeg.write(`p${number}.bmp`, (await drawn(number)).slice());
-      let list = '';
-      for (let i = 0; i < shown.length;) {
-        let same = 1;
-        while (shown[i + same] === shown[i]) same++;
-        list += `file 'p${shown[i]}.bmp'\nduration ${same / fps}\n`;
-        i += same;
-      }
-      await ffmpeg.write('list.txt', new TextEncoder().encode(list + `file 'p${shown.at(-1)}.bmp'\n`));
+      const clean = await writeDrawings(ffmpeg, shown, width);
       const starts = task.map((_group, i) => (sum(task.slice(0, i).map((group) => group.work)) / fps).toFixed(3));
-      await ffmpeg.run(['-f', 'concat', '-safe', '0', '-i', 'list.txt', '-vf', `scale=${width}:${height}:flags=bicubic+accurate_rnd+full_chroma_int:out_color_matrix=smpte170m:out_range=tv,format=yuv420p,setsar=1,fps=${fps}`,
+      await ffmpeg.run(['-f', 'concat', '-safe', '0', '-i', 'list.txt', '-vf', DRAWN,
         '-frames:v', String(work), ...x264(starts.join())], seconds);
-      for (const number of used) await ffmpeg.remove(`p${number}.bmp`);
+      await clean();
       const { header, frames } = readEncoded(await ffmpeg.read('out.flv'));
       for (const group of task) {
         // Here a picture has the time of its tick in the group, not the one from the encoder.
@@ -776,14 +863,22 @@ async function encodePicture(ticks, { fps, width, height, pictures, decks, scree
     }
     encoded.end();
   });
+  if (unseen) warn('بخشی از وب‌کم خوانده نشد و در ویدیو نیست');
   if (unreadable.size) warn(unreadable.size + ' اسلاید خوانده نشد و در ویدیو سفید است');
   return order.flatMap(({ at, group: { result: { header, frames } } }) => frames.map(({ time, key, data }) => ({
     ms: Math.round(at * 1000 / fps + time), key, data, header,
   })));
 }
 
-/** For classes that show nothing but the screen: the size most of it was recorded in. Text stays as sharp as it was. */
-async function screenSize(screens) {
+/** A larger picture for a class with a camera, so that slides and screens keep their size beside it. */
+function makeRoom(size) {
+  const more = Math.max(1, Math.min(1 / (1 - COLUMN), 1920 / size.width, 1080 / size.height));
+  size.width = Math.round(size.width * more / 2) * 2;
+  size.height = Math.round(size.height * more / 2) * 2;
+}
+
+/** For classes that show nothing but the screen, or a camera: the size most of it was recorded in. Text stays as sharp as it was. */
+async function recordedSize(screens, least = 0) {
   const probe = await createFfmpeg();
   const seconds = new Map();
   for (const screen of screens) {
@@ -794,7 +889,7 @@ async function screenSize(screens) {
   probe.close();
   const [best = WIDTH + 'x' + HEIGHT] = [...seconds].sort((a, b) => b[1] - a[1])[0] || [];
   const [width, height] = best.split('x').map(Number);
-  const scale = Math.min(1, 1920 / width, 1080 / height);
+  const scale = Math.min(Math.max(1, least / width), 1920 / width, 1080 / height);
   const even = (value) => Math.round(value * scale / 2) * 2;
   return { width: even(width), height: even(height) };
 }
@@ -839,7 +934,7 @@ async function loadEvents(base, ftNames) {
 }
 
 /** Data for the class timeline in the main window. */
-function sendTimeline(duration, audios, { whole, cut }, { ticks = [], views = [], fps = 1, shapes = [], slideCount = 0 } = {}) {
+function sendTimeline(duration, audios, { whole, cut }, { ticks = [], views = [], fps = 1, shapes = [], slideCount = 0, faces = [] } = {}) {
   const spans = (wanted) => views.flatMap(({ at, name }, i) => ((name === 'screen') === wanted ? [[at, views[i + 1]?.at ?? ticks.length / fps]] : []));
   const drawn = shapes.filter(({ shape }) => shape);
   window.converterApp.timeline({
@@ -851,6 +946,7 @@ function sendTimeline(duration, audios, { whole, cut }, { ticks = [], views = []
     screen: spans(true),
     slides: spans(false),
     slideCount,
+    camera: faces.filter((face) => face >= 0).length / fps,
     pen: [...new Set(drawn.map(({ t }) => Math.floor(t / duration * 200)))],
     strokes: new Set(drawn.map(({ ctID, page, id }) => [ctID, page, id].join())).size,
   });
@@ -929,8 +1025,9 @@ async function convert() {
 
   await expectFiles([...(soundOnly ? [] : ftNames), ...soundNames, ...shares].map((name) => streamUrl(base, name)));
   stage = 'download';
-  const audiosReady = downloadStreams(base, soundNames, streamMap, 'صدا', (types) => types.hasAudio)
-    .then((parts) => parts.map(withEnd(true)));
+  // A camera is recorded in the same file as the microphone beside it. One without the other is possible too.
+  const partsReady = downloadStreams(base, soundNames, streamMap, 'صدا', (types) => types.hasAudio || (types.hasVideo && !soundOnly));
+  const audiosReady = partsReady.then((parts) => parts.filter(({ data }) => flvStreamTypes(data).hasAudio).map(withEnd(true)));
   audiosReady.catch(() => {}); // reported where it is awaited
   const lastEnd = (parts) => Math.max(0, ...parts.map((part) => part.end));
   const logSound = (audios) => log('صدا: ' + audios.length + ' بخش، ' + (sum(audios.map((a) => a.data.length)) / MEGABYTE).toFixed(1) + ' مگابایت، شروع بخش‌ها (ثانیه): ' +
@@ -965,16 +1062,23 @@ async function convert() {
 
   let audios = await audiosReady;
   if (!audios.length) audios = screens.filter((screen) => flvStreamTypes(screen.data).hasAudio);
+  const cameras = chooseCameras(await partsReady, index.roles);
   stage = 'build';
-  const span = cutEmptyEnds(Math.max(duration, screens.length ? lastEnd(screens) : 0) || Math.max(lastEnd(audios), events.slideChanges.at(-1)?.t || 0, events.shapes.at(-1)?.t || 0) || 1,
-    [...new Set([...audios, ...screens])], events);
+  const span = cutEmptyEnds(Math.max(duration, screens.length ? lastEnd(screens) : 0) || Math.max(lastEnd(audios), lastEnd(cameras), events.slideChanges.at(-1)?.t || 0, events.shapes.at(-1)?.t || 0) || 1,
+    [...new Set([...audios, ...screens, ...cameras])], events);
   const { total } = span;
   logSound(audios);
-  const fps = screens.length ? screenRate(screens) : 10; // for slides only the changes use this, see planGroups
-  const plan = planStage(events, { total, fps, decks, files, fileOf, contents, screens });
-  const size = plan.pictures.length ? { width: WIDTH, height: HEIGHT } : await screenSize(screens);
+  const fps = screens.length || cameras.length ? screenRate([...screens, ...cameras]) : 10; // for slides only the changes use this, see planGroups
+  const ticks = Math.max(1, Math.round(total * fps));
+  const faces = planCameras(cameras, ticks, fps);
+  const plan = planStage(events, { ticks, faces, fps, decks, files, fileOf, contents, screens });
+  const drawings = plan.pictures.some(({ empty }) => !empty);
+  const more = drawings || screens.length > 0; // than a camera
+  const size = drawings || !(screens.length || cameras.length) ? { width: WIDTH, height: HEIGHT } : more ? await recordedSize(screens) : await recordedSize(cameras, 640);
+  if (faces.some((face, tick) => face >= 0 && !plan.pictures[plan.ticks[tick]]?.empty)) makeRoom(size);
+  if (cameras.length) log(`وب‌کم: ${cameras.length} بخش، ${(faces.filter((face) => face >= 0).length / fps / 60).toFixed(1)} دقیقه، ابعاد ویدیو ${size.width}×${size.height}`);
   const slidesShown = new Set(plan.pictures.filter(({ slide }) => slide).map(({ slide }) => slide.file + ' ' + slide.index)).size;
-  sendTimeline(total, audios, span, { ...plan, fps, shapes: events.shapes, slideCount: slidesShown });
+  sendTimeline(total, audios, span, { ...plan, fps, shapes: events.shapes, slideCount: slidesShown, faces });
   log('فایل‌های اسلاید: ' + (files.length ? decks.map((deck) => `${deck.source} با ${deck.count} اسلاید از شمارهٔ ${deck.first}`).join(' | ') : 'ندارد') +
     '، تغییر اسلاید: ' + events.slideChanges.length + '، تغییر محتوا: ' + events.contentChanges.length + '، نوشته و شکل: ' + events.shapes.length);
   log('نمای ویدیو (ثانیه): ' + plan.views.map(({ at, name }) => at.toFixed(1) + ' ' + name).join('، '));
@@ -988,7 +1092,7 @@ async function convert() {
   if (unrecorded) warn('ورق‌زدن اسلایدها برای همه آزاد بوده و در ضبط نیست، برای همین اسلاید در ویدیو عوض نمی‌شود. فایل کامل اسلایدها کنار ویدیو ذخیره شد');
 
   const [pictures, sound, ...slideFiles] = await Promise.all([
-    encodePicture(plan.ticks, { fps, ...size, pictures: plan.pictures, decks, screens }),
+    encodePicture(plan, { fps, cameraRate: more ? 5 : fps, ...size, decks, screens, cameras, faces }),
     encodeSound(audios, total),
     ...decks.filter((deck) => deck !== titleCard).map(slidesFile),
   ]);

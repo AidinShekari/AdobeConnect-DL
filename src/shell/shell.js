@@ -465,6 +465,7 @@ function updateDetails(row, item) {
     setText(to, clock(timeline.duration));
     const facts = [`طول ویدیو ${clock(timeline.duration)}`];
     if (timeline.slideCount > 1) facts.push(`${number.format(timeline.slideCount)} اسلاید`);
+    if (timeline.camera >= 1) facts.push(`وب‌کم ${clock(timeline.camera)}`);
     if (timeline.strokes) facts.push(`${number.format(timeline.strokes)} خط قلم`);
     if (timeline.cut > 1) facts.push(`${clock(timeline.cut)} بخش خالی از ابتدا و انتها بریده شد`);
     setText($('.facts', details), facts.join('، '));

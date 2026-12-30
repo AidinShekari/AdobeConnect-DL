@@ -12,7 +12,7 @@ suite('unusual', async ({ start, check, server, physics, file }) => {
   await started.enter();
 
   await open('فیزیک');
-  const unusual = ['جلسه ۵', 'جلسه ۶', 'جلسه ۷', 'جلسه ۸', 'جلسه ۹'];
+  const unusual = ['جلسه ۵', 'جلسه ۶', 'جلسه ۷', 'جلسه ۸', 'جلسه ۹', 'وب‌کم کنار', 'فقط وب‌کم'];
   // The first two find out at the same time that the recording server wants its own sign-in. Its refusals come so late
   // that the sign-in is already done when the last of them arrives.
   server.control.late = 1500;
@@ -93,6 +93,35 @@ suite('unusual', async ({ start, check, server, physics, file }) => {
     assert.match(await details('جلسه ۹'), /ناقص ضبط شده/);
     assert.match(await session('جلسه ۹').locator('.facts').textContent(), /۰۴:۴۶ بخش خالی/);
     assert.doesNotMatch((await chips('جلسه ۷')).join('|'), /ناقص/);
+  });
+  await check("the teacher's camera is beside slides and screen, never over them, and a student's camera is not shown", async () => {
+    const f = file('وب‌کم کنار');
+    const { video, seconds } = probe(f);
+    assert.deepEqual([video.width, video.height], [1600, 900]);
+    assert.ok(Math.abs(seconds - 15) < 1, 'length ' + seconds);
+    const face = [1440, 204];
+    near(pixel(f, 1.5, 1500, 450), [255, 0, 0], 'camera off: the slide has the whole width');
+    near(pixel(f, 4, 640, 450), [255, 0, 0], 'slide 1 beside the camera');
+    near(pixel(f, 4, ...face), [128, 0, 128], 'the camera');
+    near(pixel(f, 4, 1440, 40), [255, 255, 255], 'free space above it');
+    near(pixel(f, 5.7, 640, 450), [0, 255, 0], 'slide 2, at its own time');
+    near(pixel(f, 6.5, ...face), [128, 0, 128], 'the camera after it became smaller');
+    near(pixel(f, 6.5, 1300, 100), [128, 0, 128], 'at the same place, in the same size');
+    near(pixel(f, 7.7, ...face), [0, 255, 0], 'camera off again');
+    near(pixel(f, 10.7, 640, 450), [255, 255, 0], 'the shared screen');
+    near(pixel(f, 10.2, ...face), [0, 128, 255], 'with the camera beside it');
+    near(pixel(f, 11.7, ...face), [0, 128, 255], 'also after its size has changed');
+    near(pixel(f, 14, ...face), [0, 0, 255], 'slide 3 without a camera');
+    await choose(session('وب‌کم کنار').locator('.more'), 'نمای زمان کلاس');
+    assert.match(await session('وب‌کم کنار').locator('.facts').textContent(), /وب‌کم ۰۰:۰۷/);
+  });
+  await check('a class with nothing but a camera has the size of the camera; one that cannot be read does not cost the class', async () => {
+    const f = file('فقط وب‌کم');
+    const { video, kinds } = probe(f);
+    assert.deepEqual([video.width, video.height, kinds], [640, 480, 'aac+h264']);
+    near(pixel(f, 2, 4, 4), [0, 128, 0], 'the camera fills the picture');
+    for (const t of [7.5, 10.5]) near(pixel(f, t, 4, 4), [17, 24, 39], 'then the name of the class');
+    assert.match(await details('فقط وب‌کم'), /وب‌کم خوانده نشد/);
   });
   await shot('notes');
   await check('what is known about a saved class survives a restart of the page', async () => {

@@ -181,6 +181,42 @@ function parseStreams(xml) {
   return streamMap;
 }
 
+/** Whose streams they are: { stream: role }, "owner" for the teacher. Whoever comes back into the room gets a new number. */
+function parseRoles(xml) {
+  const roles = {};
+  const people = new Map();
+  for (const [, body] of xml.replace(/<!\[CDATA\[|\]\]>/g, '').matchAll(/<Message time="\d+"[^>]*>([\s\S]*?)<\/Message>/g)) {
+    for (const [, id, role] of body.matchAll(/<id>(\d+)<\/id>(?:(?!<id>)[\s\S])*?<role>(\w+)<\/role>/g)) people.set(id, role);
+    for (const [, name, id] of body.matchAll(/<streamName>\/?([^<\s]+)<\/streamName>\s*<streamPublisherID>(\d+)</g)) roles[name] ??= people.get(id);
+  }
+  return roles;
+}
+
+/**
+ * The times in which a camera was on: [{ start, end, data, tags }], on the clock of the class, with the times of the
+ * tags counted from start. The camera shares its stream with the microphone, which can be on for much longer.
+ */
+function cameraClips({ data, start }) {
+  const clips = [];
+  let config = null;
+  for (const tag of flvVideoTags(data)) {
+    const size = tag.to - tag.from - 15;
+    if (tag.config) config = tag;
+    if (tag.config || size < 6) continue; // a few bytes are not a picture: they say that the camera went off
+    let clip = clips.at(-1);
+    if (!clip || Math.abs(tag.time - clip.last) > 5000) {
+      if (!tag.key) continue; // nothing can be seen before the first complete picture
+      clips.push(clip = { data, first: tag.time, tags: [], config: null });
+    }
+    if (config !== clip.config) clip.tags.push({ ...config, time: tag.time - clip.first });
+    clip.config = config;
+    clip.last = tag.time;
+    clip.tags.push({ ...tag, time: tag.time - clip.first });
+  }
+  return clips.filter(({ first, last }) => last - first >= 2000)
+    .map(({ first, last, tags }) => ({ data, tags, start: start + first / 1000, end: start + last / 1000 }));
+}
+
 function parseIndex(xml) {
   const streamMap = parseStreams(xml);
   const allStreams = Object.keys(streamMap);
@@ -212,7 +248,7 @@ function parseIndex(xml) {
     presId: playback || content,
     duration: Math.max(maxMetaDuration, maxTime),
     pdfUrl: pdfUrls[pdfUrls.length - 1] || null,
-    ftNames, contents: parseContents(xml)
+    ftNames, contents: parseContents(xml), roles: parseRoles(xml)
   };
 }
 

@@ -9,9 +9,9 @@ suite('list', async ({ start, check, server, running }) => {
   await started.enter();
 
   await check('courses and sessions are there by themselves after signing in, the portal stays hidden', async () => {
-    await until('sessions', async () => (await ui.locator('.filter[data-filter="all"]').innerText()).replace(/\s+/g, ' ') === 'همه ۹');
+    await until('sessions', async () => (await ui.locator('.filter[data-filter="all"]').innerText()).replace(/\s+/g, ' ') === 'همه ۱۱');
     assert.deepEqual(await ui.locator('.toggle .title').allTextContents(), ['ریاضی عمومی ۱', 'فیزیک ۲: موج/نور', 'کارگاه عمومی']);
-    assert.deepEqual(await ui.locator('.toggle .chips').allInnerTexts(), ['۳ جلسه', '۶ جلسه', 'جلسهٔ ضبط‌شده ندارد']);
+    assert.deepEqual(await ui.locator('.toggle .chips').allInnerTexts(), ['۳ جلسه', '۸ جلسه', 'جلسهٔ ضبط‌شده ندارد']);
     assert.equal(await session('جلسه ۱').locator('.title').textContent(), 'جلسه ۱ - اسلاید و تخته: مقدمه/معرفی');
     assert.deepEqual(await chips('جلسه ۱'), ['۱۴۰۵/۰۷/۰۱', '۹۰ دقیقه']);
     assert.equal((await placement()).site, null);
@@ -139,13 +139,13 @@ suite('list', async ({ start, check, server, running }) => {
   await check('a session that leaves the list stays visible while it is being downloaded', async () => {
     server.control.hidden = 'pslow';
     await ui.locator('#refresh').click();
-    await until('new list', async () => await ui.evaluate(() => !state.courses.loading && state.courses.items.find((c) => c.id === '102').sessions.length === 5));
+    await until('new list', async () => await ui.evaluate(() => !state.courses.loading && state.courses.items.find((c) => c.id === '102').sessions.length === 7));
     assert.equal(await session('جلسه ۴').getAttribute('data-status'), 'running');
-    assert.equal(await course('فیزیک').locator('.session').count(), 6);
+    assert.equal(await course('فیزیک').locator('.session').count(), 8);
     server.control.hidden = '';
     await ui.locator('#refresh').click();
-    await until('old list', async () => await ui.evaluate(() => !state.courses.loading && state.courses.items.find((c) => c.id === '102').sessions.length === 6));
-    assert.equal(await course('فیزیک').locator('.session').count(), 6);
+    await until('old list', async () => await ui.evaluate(() => !state.courses.loading && state.courses.items.find((c) => c.id === '102').sessions.length === 8));
+    assert.equal(await course('فیزیک').locator('.session').count(), 8);
   });
   await check('a closed course says how many of its sessions are being downloaded', async () => {
     await course('فیزیک').locator('.toggle').click();

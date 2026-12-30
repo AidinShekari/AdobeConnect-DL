@@ -61,9 +61,14 @@ const pdfOf = (ct, id, name) => entry(ct, tags({ ctID: ct, documentDescriptor: {
 const boardOf = (ct) => entry(ct, `<Number>${cdata(ct)}</Number><String>${cdata('wb')}</String><Array><String>${cdata('Whiteboard')}</String></Array>`);
 const screenOf = (ct, stream) => entry(ct, tags({ ctID: ct, screenDescriptor: { pubUserID: 56, streamID: stream }, shareType: 'screen' }));
 
+/** Two people in the room: number 1 is the teacher, number 9 a student. As in real recordings, the streams only name the number. */
+const ROOM = `<Message time="0" type="data"><Method>${cdata('playEvent')}</Method><Object><id>${cdata(17)}</id></Object><Object><users>${[[1, 'owner'], [9, 'viewer']]
+  .map(([id, role]) => `<Object><fullName>${cdata('x')}</fullName><id>${cdata(id)}</id><pID>${cdata(5000 + id)}</pID><role>${cdata(role)}</role></Object>`).join('')}</users></Object></Message>`;
+
+/** streams: [name, second of the start, number of the person] */
 function indexXml({ streams, duration, contents = '', files = [] }) {
   // The message about a stream is up to half a second away from its real start, which is in startTime.
-  return `<root>${streams.map(([name, t]) => `<Message time="${Math.max(0, t * 1000 - 400)}" type="data"><Method>${cdata('playEvent')}</Method><String>${cdata('streamAdded')}</String><Object><startTime>${cdata(t * 1000)}</startTime><streamName>${cdata('/' + name)}</streamName></Object></Message>`).join('')}
+  return `<root>${ROOM}${streams.map(([name, t, who = 1]) => `<Message time="${Math.max(0, t * 1000 - 400)}" type="data"><Method>${cdata('playEvent')}</Method><String>${cdata('streamAdded')}</String><Object><startTime>${cdata(t * 1000)}</startTime><streamName>${cdata('/' + name)}</streamName><streamPublisherID>${cdata(who)}</streamPublisherID></Object></Message>`).join('')}
 <Message time="0"><Method>${cdata('onMetaData')}</Method><Number>${cdata(duration.toFixed(1))}</Number></Message>${files.map((name) => `<fileName>${cdata(name)}</fileName>`).join('')}${contents}
 <Message time="${duration * 1000}"></Message></root>`;
 }
@@ -94,6 +99,18 @@ function buildFiles(dir) {
   // As in real classes, the first picture comes some time after the sharing has started.
   const screen3 = pause(make('screen3.flv', ['-f', 'lavfi', '-i', 'color=c=yellow:size=640x360:rate=5:duration=3', '-c:v', 'flashsv']), 0, 1, 9);
   const one = make('one.flv', ['-f', 'lavfi', '-i', 'color=c=white:size=640x360:rate=5', '-frames:v', '1', '-c:v', 'flashsv']);
+  // Cameras are recorded together with the microphone. The size of the picture may change on the way.
+  const camera = (name, color, size, seconds, codec = 'flv', sound = 0) => make(name + '.flv', ['-f', 'lavfi', '-i', `color=c=${color}:size=${size}:rate=10:duration=${seconds}`,
+    ...(sound ? ['-f', 'lavfi', '-i', `sine=frequency=440:duration=${sound}`, '-ar', '22050', '-ac', '1', '-c:a', 'nellymoser'] : []), '-pix_fmt', 'yuv420p', '-c:v', codec]);
+  const follow = (file, next, seconds) => Buffer.concat([file, pause(next, 0, seconds, 9).subarray(13)]);
+  const teacher = pause(camera('teacher', 'purple', '320x240', 2, 'flv', 7), 0, 2, 9); // two seconds of sound before the camera goes on
+  /** Spoils every picture of a camera. */
+  const spoil = (file, how) => {
+    for (let off = 13; off + 11 <= file.length; off += 15 + file.readUIntBE(off + 1, 3)) if (file[off] === 9) how(file.subarray(off + 11, off + 11 + file.readUIntBE(off + 1, 3)));
+    return file;
+  };
+  const unknown = spoil(camera('unknown', 'white', '320x240', 3), (picture) => { picture[0] |= 15; }); // a format that nobody knows
+  const broken = spoil(camera('broken', 'white', '320x240', 3, 'libx264'), (picture) => { if (picture[1]) picture.fill(0, 5); }); // its size is known, but nothing can be seen
   const jpeg = make('blue.jpg', ['-f', 'lavfi', '-i', 'color=c=blue:size=640x360', '-frames:v', '1', '-update', '1']);
   const pdf = fs.readFileSync(path.join(__dirname, 'fixtures', 'slides.pdf'));
 
@@ -189,6 +206,29 @@ function buildFiles(dir) {
       [1, 'set_WB_So_1', change('s1', pencil(0xff00ff, 200, 200, 1000, 0))],
       [42, 'setPptLoaderSo', page(2)],
     ]),
+    // The teacher's camera beside slides and beside a shared screen. A student has the camera on all the time.
+    '/pcam/output/indexstream.xml': indexXml({
+      streams: [['cameraVoip_10_2', 1], ['cameraVoip_11_3', 0, 9], ['screenshare_10_4', 8], ['cameraVoip_10_5', 9]], duration: 15, files: ['FtContent10'],
+      contents: slidesOf(5, 111) + screenOf(22, 'screenshare_10'),
+    }),
+    '/pcam/output/cameraVoip_10_2.flv': follow(teacher, camera('smaller', 'purple', '160x120', 2), 4),
+    '/pcam/output/cameraVoip_11_3.flv': camera('student', 'magenta', '320x240', 15),
+    '/pcam/output/screenshare_10_4.flv': screen3,
+    '/pcam/output/cameraVoip_10_5.flv': follow(camera('sharp', '0x0080ff', '640x480', 1.5, 'libx264'), camera('sharper', '0x0080ff', '320x240', 1.5, 'libx264'), 1.5),
+    '/pcam/output/FtContent10.flv': ftContent([
+      [0, 'setContentSo', change('ctID', 5)],
+      [0, 'setPptLoaderSo', page(0)],
+      [5, 'setPptLoaderSo', page(1)],
+      [8, 'setContentSo', change('ctID', 22)],
+      [12.5, 'setContentSo', change('ctID', 5)],
+      [12.5, 'setPptLoaderSo', page(2)],
+    ]),
+    // Nothing but the teacher's camera, and at the end two that cannot be read.
+    '/pface/output/indexstream.xml': indexXml({ streams: [['cameraVoip_12_2', 0], ['cameraVoip_12_3', 6], ['cameraVoip_12_4', 9]], duration: 12, files: ['FtContent12'] }),
+    '/pface/output/cameraVoip_12_2.flv': camera('face', 'green', '320x240', 5, 'flv', 9),
+    '/pface/output/cameraVoip_12_3.flv': unknown,
+    '/pface/output/cameraVoip_12_4.flv': broken,
+    '/pface/output/FtContent12.flv': ftContent([]),
     '/222/source/slides.pdf': pdf,
     '/pscreen/output/indexstream.xml': indexXml({ streams: [['screenshare_3_1', 0], ['cameraVoip_3_2', 3], ['screenshare_3_3', 7], ['screenshare_3_4', 8], ['screenshare_3_5', 11]], duration: 12 }),
     '/pscreen/output/screenshare_3_1.flv': screen,
@@ -208,7 +248,7 @@ const SESSIONS = [['pswf', 'جلسه ۱ - اسلاید و تخته: مقدمه/�
 // The courses of the term. SESSIONS belongs to the first one.
 const COURSES = [
   { id: '101', title: 'ریاضی عمومی 1', sessions: SESSIONS },
-  { id: '102', title: 'فیزیک 2: موج/نور', sessions: [['pslow', 'جلسه ۴ - تمرین <b>&lt;img src=x&gt;</b>'], ['pbroken', 'جلسه ۵'], ['ptwo', 'جلسه ۶'], ['pmixed', 'جلسه ۷'], ['pfree', 'جلسه ۸'], ['pcut', 'جلسه ۹']] },
+  { id: '102', title: 'فیزیک 2: موج/نور', sessions: [['pslow', 'جلسه ۴ - تمرین <b>&lt;img src=x&gt;</b>'], ['pbroken', 'جلسه ۵'], ['ptwo', 'جلسه ۶'], ['pmixed', 'جلسه ۷'], ['pfree', 'جلسه ۸'], ['pcut', 'جلسه ۹'], ['pcam', 'وب‌کم کنار اسلاید'], ['pface', 'فقط وب‌کم']] },
   { id: '103', title: 'کارگاه عمومی', sessions: [] },
 ];
 
@@ -295,7 +335,7 @@ async function startServer(dir) {
         const course = { ...found, sessions: found.sessions.filter(([id]) => id !== control.hidden) };
         // Columns and links as in the portal: the link is an icon, plain http, and carries no sign-in.
         return html(`<title>جلسات درس ${course.title}</title><table><thead><tr>` + ['#', 'سرور', 'عنوان جلسه', 'تاریخ جلسه', 'مدت جلسه (دقیقه)', 'عملیات'].map((h) => `<th>${h}</th>`).join('') + '</tr></thead>'
-          + course.sessions.map(([id, title], i) => `<tr><td>${i + 1}</td><td>webinar1</td><td>${title}</td><td>۱۴۰۵/۰۷/۰${'۱۲۳۴۵۶'[i]}</td><td>90</td><td><a target="_blank" href="http://webinar1.um.ac.ir/${id}/"><i class="fa">p</i></a></td></tr>`).join('') + '</table>'
+          + course.sessions.map(([id, title], i) => `<tr><td>${i + 1}</td><td>webinar1</td><td>${title}</td><td>۱۴۰۵/۰۷/۰${'۱۲۳۴۵۶۷۸'[i]}</td><td>90</td><td><a target="_blank" href="http://webinar1.um.ac.ir/${id}/"><i class="fa">p</i></a></td></tr>`).join('') + '</table>'
           // One more row that the first course's page adds later by itself.
           + (course.id === '101' ? `<script>document.addEventListener('DOMContentLoaded', () => setTimeout(() => document.querySelector('table').insertAdjacentHTML('beforeend',
             '<tr><td>4</td><td>webinar1</td><td>جلسهٔ دیرآمده</td><td></td><td>90</td><td><a href="https://webinar1.um.ac.ir/plate/">پخش</a></td></tr>'), 600))</script>` : ''));
