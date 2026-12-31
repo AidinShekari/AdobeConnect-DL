@@ -1,7 +1,7 @@
 {
   "name": "adobe-connect-downloader",
   "productName": "Adobe Connect Downloader",
-  "version": "1.4.0",
+  "version": "1.5.0",
   "description": "Downloads recorded Adobe Connect classes as MP4",
   "author": "Shekari.me",
   "private": true,
@@ -9,7 +9,7 @@
   "scripts": {
     "start": "electron .",
     "test": "node test/run.js",
-    "dist": "electron-builder --mac --win --publish never",
+    "dist": "electron-builder --mac --win --publish never && node build/latest.js",
     "css": "tailwindcss -i styles/shell.css -o src/shell/shell.css --minify"
   },
   "devDependencies": {

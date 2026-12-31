@@ -57,6 +57,26 @@ class Downloads {
     };
   }
 
+  /**
+   * Every file that was saved of one session: all copies, with their slides. taken holds the names of the other sessions
+   * of the course, because «class (1)» can also be a session of its own. listed: false knows only what this run has saved.
+   */
+  filesOf({ url, title, course, taken = new Set(), listed = true }) {
+    const own = this.jobs.filter((job) => job.url === url && job.state === 'done').flatMap((job) => job.files);
+    const folder = this.folder(course);
+    const name = fileName(title);
+    let names = [];
+    try { if (listed) names = fs.readdirSync(folder); } catch { /* nothing was saved there yet */ }
+    const found = names.filter((file) => {
+      const [, copy = ''] = (file.startsWith(name) && /^( \(\d+\))?(\.mp4|\.mp3|\.pdf| - اسلاید \d+\.pdf)$/.exec(file.slice(name.length))) || [null, null];
+      return copy !== null && !(copy && taken.has(name + copy));
+    });
+    return [...new Set([...own, ...found.map((file) => path.join(folder, file))])].filter((file) => !this.reserved.has(file) && fs.existsSync(file));
+  }
+
+  /** The files of this session are gone, so its finished downloads say nothing any more. */
+  forget(url) { this.jobs = this.jobs.filter((job) => job.url !== url || job.state !== 'done'); }
+
   /** The file of a download from this run of the app, also if its session is in no list. */
   fileOf(url) { return this.jobs.find((job) => job.url === url && job.state === 'done')?.files[0]; }
 

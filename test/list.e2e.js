@@ -3,7 +3,7 @@
 const assert = require('node:assert/strict');
 const { suite, until } = require('./harness');
 
-suite('list', async ({ start, check, server, running }) => {
+suite('list', async ({ start, check, noOthers, server, running }) => {
   const started = await start();
   const { app, site, ui, page, placement, shot, resize, fontOf, course, session, choose, chips, open, state, openPortal, openClasses, converters } = started;
   await started.enter();
@@ -26,7 +26,7 @@ suite('list', async ({ start, check, server, running }) => {
   await resize(880, 600);
   await shot('classes-small');
   await check('smallest window: nothing is cut off or overlaps in a session', async () => {
-    const [[left, right], about, actions] = await session('جلسه ۱').locator('.session__line').evaluate((row) => [row, ...row.children].map((el) => { const b = el.getBoundingClientRect(); return [b.left, b.right]; }));
+    const [[left, right], about, actions] = await session('جلسه ۱').locator('.session__line').evaluate((row) => [row, row.querySelector('.about'), row.querySelector('.actions')].map((el) => { const b = el.getBoundingClientRect(); return [b.left, b.right]; }));
     assert.ok(actions[0] >= left - 0.5 && about[1] <= right + 0.5 && actions[1] <= about[0], 'from right to left: title, buttons');
     assert.ok(about[1] - about[0] > 400, 'the title keeps some room');
   });
@@ -227,9 +227,7 @@ suite('list', async ({ start, check, server, running }) => {
     await choose(ui.locator('#account'), 'ارتباط با سازنده');
     await until('contact', () => app.evaluate(() => global.opened.includes('https://t.me/shekariaidin')));
   });
-  await check('nothing was sent to an outside host', () => {
-    assert.deepEqual([...new Set(server.requests.map((r) => r.host))].sort(), ['oauth.um.ac.ir', 'pooya.um.ac.ir', 'webinar1.um.ac.ir']);
-  });
+  await noOthers();
   await check('confirming the question cancels the download and ends the app', async () => {
     await app.evaluate(({ BrowserWindow }) => {
       global.answer = 1;

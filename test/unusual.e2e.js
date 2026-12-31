@@ -6,7 +6,7 @@ const path = require('node:path');
 const { suite, until } = require('./harness');
 const { probe, pixel, near, volume, peak } = require('./media');
 
-suite('unusual', async ({ start, check, server, physics, file }) => {
+suite('unusual', async ({ start, check, noOthers, server, physics, file }) => {
   const started = await start();
   const { ui, page, shot, session, choose, chips, open, state } = started;
   await started.enter();
@@ -142,7 +142,5 @@ suite('unusual', async ({ start, check, server, physics, file }) => {
     await until('chips', async () => /ضبط ناقص/.test((await chips('جلسه ۹')).join()));
   });
 
-  await check('nothing was sent to an outside host', () => {
-    assert.deepEqual([...new Set(server.requests.map((r) => r.host))].sort(), ['oauth.um.ac.ir', 'pooya.um.ac.ir', 'webinar1.um.ac.ir']);
-  });
+  await noOthers();
 });

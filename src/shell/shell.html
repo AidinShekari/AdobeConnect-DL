@@ -39,6 +39,9 @@
   <symbol id="i-log" viewBox="0 0 24 24"><path d="M15 12h-5"/><path d="M15 8h-5"/><path d="M19 17V5a2 2 0 0 0-2-2H4"/><path d="M8 21h12a2 2 0 0 0 2-2v-1a1 1 0 0 0-1-1H11a1 1 0 0 0-1 1v1a2 2 0 1 1-4 0V5a2 2 0 1 0-4 0v2a1 1 0 0 0 1 1h3"/></symbol>
   <symbol id="i-time" viewBox="0 0 24 24"><path d="M6 5h12"/><path d="M4 12h10"/><path d="M12 19h8"/></symbol>
   <symbol id="i-page" viewBox="0 0 24 24"><circle cx="12" cy="12" r="10"/><path d="M12 2a14.5 14.5 0 0 0 0 20 14.5 14.5 0 0 0 0-20"/><path d="M2 12h20"/></symbol>
+  <symbol id="i-trash" viewBox="0 0 24 24"><path d="M10 11v6"/><path d="M14 11v6"/><path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6"/><path d="M3 6h18"/><path d="M8 6V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"/></symbol>
+  <symbol id="i-select" viewBox="0 0 24 24"><path d="M13 5h8"/><path d="M13 12h8"/><path d="M13 19h8"/><path d="m3 17 2 2 4-4"/><path d="m3 7 2 2 4-4"/></symbol>
+  <symbol id="i-update" viewBox="0 0 24 24"><circle cx="12" cy="12" r="10"/><path d="m16 12-4-4-4 4"/><path d="M12 16V8"/></symbol>
   <symbol id="i-info" viewBox="0 0 24 24"><circle cx="12" cy="12" r="10"/><path d="M12 16v-4"/><path d="M12 8h.01"/></symbol>
 </svg>
 
@@ -84,16 +87,36 @@
 
 <section id="main">
   <div class="tab" id="classes">
-    <header>
+    <header id="picking" hidden>
+      <button type="button" class="button button--ghost button--icon-only" id="pick-end" data-tip="پایان انتخاب"><svg class="icon"><use href="#i-close"/></svg></button>
+      <button type="button" class="checkbox" role="checkbox" id="pick-all"><span class="checkbox__control"><svg class="icon"><use href="#i-check"/></svg></span>همه</button>
+      <p id="pick-count" role="status"></p>
+      <div class="tools">
+        <button type="button" class="button button--tertiary button--sm" id="pick-again"><svg class="icon"><use href="#i-retry"/></svg>حذف و دانلود دوباره</button>
+        <button type="button" class="button button--danger button--sm" id="pick-delete"><svg class="icon"><use href="#i-trash"/></svg>حذف</button>
+      </div>
+    </header>
+    <header id="browsing">
       <h1 class="sr-only">کلاس‌ها</h1>
       <div class="filters" role="group" aria-label="نمایش جلسه‌ها"></div>
       <div class="tools">
         <button type="button" class="button button--ghost button--icon-only" id="refresh" data-run="refresh" data-tip="به‌روزرسانی فهرست"><svg class="icon"><use href="#i-refresh"/></svg></button>
+        <button type="button" class="button button--ghost button--icon-only" id="pick" data-tip="انتخاب برای حذف"><svg class="icon"><use href="#i-select"/></svg></button>
         <button type="button" class="button button--ghost button--icon-only" id="folder" data-run="folder" data-tip="پوشهٔ دانلودها"><svg class="icon"><use href="#i-folder"/></svg></button>
         <button type="button" class="button button--ghost button--icon-only look" data-tip="ظاهر"><svg class="icon"><use href="#i-sun"/></svg><svg class="icon"><use href="#i-moon"/></svg></button>
         <button type="button" class="button button--ghost button--icon-only" id="account" data-tip="حساب"><svg class="icon"><use href="#i-user"/></svg></button>
       </div>
     </header>
+    <section class="card card--default" id="update" aria-label="به‌روزرسانی برنامه" hidden>
+      <svg class="icon"><use href="#i-update"/></svg>
+      <div class="about">
+        <h2 role="status"></h2>
+        <p></p>
+        <ul></ul>
+      </div>
+      <button type="button" class="button button--primary button--sm" id="update-go"></button>
+      <button type="button" class="button button--icon-only button--sm button--ghost button--quiet" id="update-close" data-tip="بستن"><svg class="icon"><use href="#i-close"/></svg></button>
+    </section>
     <ul class="courses"></ul>
     <div class="empty">
       <h2></h2>
@@ -117,6 +140,22 @@
     <div class="slot"></div>
   </div>
 </section>
+
+<dialog class="modal__dialog modal__dialog--sm" id="new-version" aria-labelledby="new-version-title">
+  <div class="modal__header">
+    <span class="modal__icon"><svg class="icon"><use href="#i-update"/></svg></span>
+    <h2 class="modal__heading" id="new-version-title"></h2>
+  </div>
+  <div class="modal__body">
+    <ul></ul>
+    <p role="status"></p>
+    <div class="progress-bar progress-bar--sm" role="progressbar" aria-label="دریافت نسخهٔ تازه"><div class="progress-bar__track"><div class="progress-bar__fill"></div></div></div>
+  </div>
+  <div class="modal__footer">
+    <button type="button" class="button button--tertiary" id="new-version-later">بعداً</button>
+    <button type="button" class="button button--primary" id="new-version-go" autofocus></button>
+  </div>
+</dialog>
 
 <script src="shell.js"></script>
 </body>

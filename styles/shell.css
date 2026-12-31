@@ -16,6 +16,8 @@
 @import "@heroui/styles/components/button.css" layer(components);
 @import "@heroui/styles/components/chip.css" layer(components);
 @import "@heroui/styles/components/card.css" layer(components);
+@import "@heroui/styles/components/checkbox.css" layer(components);
+@import "@heroui/styles/components/modal.css" layer(components);
 @import "@heroui/styles/components/progress-bar.css" layer(components);
 @import "@heroui/styles/components/tooltip.css" layer(components);
 @import "@heroui/styles/components/menu.css" layer(components);
@@ -93,6 +95,22 @@
   .tools { @apply ms-auto flex items-center gap-1 -me-2; }
   #refresh[aria-busy="true"] .icon { animation: turn 1.2s linear infinite; }
 
+  /* a new version of the app */
+  #update { @apply flex-none flex-row items-start gap-3 mx-6 mb-3 mt-1 p-4; }
+  #update > .icon { @apply size-8 p-1.5 rounded-lg bg-accent-soft text-accent-soft-foreground; }
+  #update .about { @apply ps-0; }
+  #update h2 { @apply text-sm leading-8; }
+  #update :is(p, li) { @apply text-xs text-muted; }
+  #update ul { @apply mt-1 ps-4 list-disc flex flex-col gap-0.5; }
+  #update-close { --button-fg: var(--muted); }
+  #new-version { @apply m-auto border-0 text-overlay-foreground hidden; }
+  #new-version[open] { @apply flex; animation: heroui-overlay-enter-105 250ms var(--ease-out-quad); }
+  #new-version::backdrop { background: var(--backdrop); animation: heroui-overlay-fade-in 150ms var(--ease-out); }
+  #new-version .modal__icon { @apply bg-accent-soft text-accent-soft-foreground; }
+  #new-version ul { @apply ps-4 mb-3 list-disc flex flex-col gap-1 text-overlay-foreground; }
+  #new-version .modal__body { @apply leading-6; }
+  #new-version .progress-bar { @apply mt-3; grid-template-areas: "track"; }
+
   /* courses */
   .courses { @apply flex-1 min-h-0 overflow-y-auto flex flex-col gap-3 px-6 pt-1 pb-4 scrollbar; }
   .courses:empty, .courses:not(:empty) + .empty { @apply hidden; }
@@ -137,6 +155,27 @@
   .strip :is(.pen, .audio) { fill: var(--accent); }
   .strip__times { @apply mt-1 flex justify-between; }
 
+  /* choosing sessions: a box where the arrow of a course was, and one before each session */
+  #picking { @apply gap-3; }
+  #picking #pick-end { @apply -ms-2; }
+  #picking p { @apply min-w-0 truncate text-muted; }
+  #picking .tools { @apply me-0 gap-2; }
+  .checkbox { @apply hidden flex-row items-center gap-2 cursor-pointer; }
+  .checkbox .icon { @apply relative z-10 size-3 opacity-0; stroke-width: 3; }
+  .checkbox[aria-checked="true"] .icon { @apply opacity-100; }
+  .checkbox[aria-checked="mixed"] .checkbox__control::after { @apply absolute z-10 w-2 h-0.5 rounded-full bg-accent-foreground content-['']; }
+  .checkbox[aria-checked="mixed"] .checkbox__control { @apply border-transparent; }
+  .checkbox[aria-checked="mixed"] .checkbox__control::before { @apply scale-100 opacity-100; }
+  .checkbox:focus-visible .checkbox__control { @apply status-focused; }
+  [data-picking] .checkbox { @apply flex; }
+  [data-picking] .course__line .checkbox { @apply ps-2; }
+  [data-picking] .course .toggle { @apply ps-0; }
+  [data-picking] .toggle .icon, [data-picking] .session :is(.actions, .details, .reason) { @apply hidden; }
+  [data-picking] .session__line { @apply gap-2 cursor-pointer; }
+  [data-picking] .about { @apply ps-0; }
+  [data-picking] .session .title { @apply select-none; }
+  [data-picking] .chip--button { @apply pointer-events-none; }
+
   .empty { @apply flex-1 flex flex-col items-start justify-center gap-2 w-full max-w-md mx-auto px-6 pb-16 text-muted; }
   .empty h2 { @apply text-lg leading-8 text-foreground; }
   .empty .button { @apply mt-3; }
@@ -154,6 +193,7 @@
   .popover:popover-open { animation: heroui-overlay-enter-95-ny 150ms var(--ease-smooth); }
   .menu-item { @apply cursor-pointer text-start text-sm rounded-xl; }
   .menu-item .icon { @apply text-muted; }
+  .menu-note { @apply ms-auto text-xs text-muted; }
   .menu-item .check { @apply ms-auto text-accent; }
   .menu-item:focus { @apply bg-default outline-none; }
   .menu-item--danger, .menu-item--danger .icon { @apply text-danger; }

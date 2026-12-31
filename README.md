@@ -19,6 +19,14 @@
 - ویندوز، پیام «Windows protected your PC»: روی **More info** و بعد **Run anyway** بزنید
 - مک: یک بار برنامه را باز کنید، بعد در **System Settings › Privacy & Security** روی **Open Anyway** بزنید
 
+### به‌روزرسانی
+
+از نسخهٔ ۱.۵.۰ به بعد، برنامه نسخهٔ تازه را خودش پیدا می‌کند و تا وقتی نصب نشده، با هر بار باز شدن خبر می‌دهد. با یک کلیک دریافت و نصب می‌شود. نسخه‌های قدیمی‌تر را یک بار باید از همین صفحه به‌روز کنید. نسخهٔ ZIP ویندوز فقط خبر می‌دهد.
+
+### دانلود دوبارهٔ یک جلسه
+
+در منوی «⋯» هر جلسه، «حذف از این دستگاه» را بزنید. برای چند جلسه با هم، دکمهٔ انتخاب بالای فهرست را بزنید. فایل‌ها به سطل زباله می‌روند.
+
 ### ارتباط با سازنده
 
 [t.me/shekariaidin](https://t.me/shekariaidin) · [Shekari.me](https://shekari.me)
@@ -34,12 +42,17 @@ university's own form. The app then lists the courses and their recorded session
 - `npm install`, then `npm start` runs the app.
 - `npm run css` builds `src/shell/shell.css` from `styles/shell.css`. Run it after every change to that file, or to the class
   names in `src/shell/`. The built file is what the app uses; HeroUI and Tailwind are not part of the app.
-- `npm test` drives it against a local imitation of the site (needs `ffmpeg` and `openssl`). Four suites run at the same time;
+- `npm test` drives it against a local imitation of the site (needs `ffmpeg` and `openssl`). Five suites run at the same time;
   each can also be started alone, such as `node test/downloads.e2e.js`.
   To test a packaged copy: `node test/run.js "<path to the executable>"`.
-- `npm run dist` builds the Windows installer, the Windows ZIP and both Mac disk images into `dist/`. Works on macOS without Wine.
+- `test/updates.e2e.js` replaces a copy of the packaged app for real if it gets an installer of a higher version in `E2E_NEXT`. Build one with
+  `npx electron-builder --mac dmg --arm64 --publish never -c.extraMetadata.version=99.0.0 -c.directories.output=<folder>`.
+- `npm run dist` builds the Windows installer, the Windows ZIP, both Mac disk images and `latest.json` into `dist/`. Works on macOS
+  without Wine. All five belong to every release: without `latest.json` nobody hears of the new version. It takes the news from
+  `CHANGELOG.md`, which are shown to the users.
 - `.github/workflows/windows.yml` takes the Windows files of a release (also of a draft), scans them with Microsoft Defender,
-  installs the app on a real Windows and runs `npm test` against it. Start it with `gh workflow run windows.yml -f tag=v1.4.0`.
+  installs the app on a real Windows, runs `npm test` against it and lets it update itself. Start it with
+  `gh workflow run windows.yml -f tag=v1.5.0`.
 
 ## How the real site behaves (seen on 2026-12-29)
 
@@ -62,6 +75,7 @@ system offers no encryption it stays in memory. It is typed in two places only: 
 - `src/account.js`: the kept password, and where and how often it may be used.
 - `src/shell/`: the app's own screens. One list holds the classes and their downloads; every session shows one state. `src/site-style.js` and `src/preload-site.js`: what is added to and read from university pages.
 - `src/downloads.js`: the queue; two classes at a time, each in a hidden window that runs `src/converter/`.
+- `src/updates.js`: new versions of the app. `build/latest.js` writes the list it reads.
 - `src/converter/recording.js`: reads recordings (index, events, slides). `converter.js`: the conversion. `pdf.js`: slides to PDF.
 
 ## How the video is made
@@ -86,6 +100,18 @@ system offers no encryption it stays in memory. It is typed in two places only: 
 - A pause lets the pieces that are being encoded finish, starts nothing new, and gives the place to the next class in the queue.
   A download goes on with `Range` where it stopped, or from its beginning if the server cannot do that. A pause ends with the app.
 
+## New versions of the app
+
+- At the start and every six hours the app reads `latest.json` of the newest release on GitHub. A version it has heard of is kept in
+  `update.json` in the app's data folder, so the dialog comes at every start until it is installed, also without a connection.
+- The file is fetched while no class is being downloaded, goes on where it stopped, and is checked against the SHA-512 in
+  `latest.json`. It is installed by the button of the dialog, or when the app closes. The menu of the account can switch that off.
+- Windows: the installer runs silently with `/S --updated`. A copy for all users needs the administrator, so there only the button
+  installs. The ZIP opens the release page.
+- macOS: the app takes the new one out of the disk image, checks its signature and its version, and changes places with it when it
+  quits. Electron's own updater needs a paid certificate for that. Where the app may not write, it opens the disk image.
+- What could not install itself is not tried again by itself: the button then opens the installer.
+
 ## Known limits
 
 - If only a part of a class was recorded, the rest cannot be recovered. The session is then marked «ضبط ناقص».
@@ -97,7 +123,8 @@ system offers no encryption it stays in memory. It is typed in two places only: 
 - A photo or film the teacher opened as a separate file is not in the video. The download says so.
 - Text written with the whiteboard's text tool is not drawn. The log of each download names what was left out.
 - Whoever signs in through the government's «دولت هوشمند» has no university password in the app, so each recording server asks once.
-- The builds are not signed with a paid certificate, so Windows and macOS warn on first launch.
+- The builds are not signed with a paid certificate, so Windows and macOS warn on first launch. For macOS every version is then
+  another app, so it may ask for the keychain and for the Downloads folder again after an update.
 
 ## Copyright and licences
 

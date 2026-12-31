@@ -6,7 +6,7 @@ const path = require('node:path');
 const { suite, until, SLOW } = require('./harness');
 const { probe, pixel, near, volume } = require('./media');
 
-suite('downloads', async ({ start, check, server, downloads, math, file, newest, tmp, shots }) => {
+suite('downloads', async ({ start, check, noOthers, server, downloads, math, file, newest, tmp, shots }) => {
   const started = await start();
   const { app, ui, page, shot, course, session, choose, chips, open, state, converters } = started;
   await started.enter();
@@ -264,7 +264,71 @@ suite('downloads', async ({ start, check, server, downloads, math, file, newest,
     assert.equal(pdfs(), had + 2);
   });
 
-  await check('nothing was sent to an outside host', () => {
-    assert.deepEqual([...new Set(server.requests.map((r) => r.host))].sort(), ['oauth.um.ac.ir', 'pooya.um.ac.ir', 'webinar1.um.ac.ir']);
+  const trashed = () => app.evaluate(() => global.trashed);
+  const answer = (value) => app.evaluate((_, v) => { global.answer = v; global.asked = []; }, value);
+  const asked = () => app.evaluate(() => global.asked);
+  const filesOf = (text) => fs.readdirSync(math).filter((f) => f.startsWith(text));
+  await check('deleting a class asks first, takes every copy of it, and it can be downloaded again', async () => {
+    const [all, others] = [filesOf('جلسه ۲'), filesOf('جلسه').filter((f) => !f.startsWith('جلسه ۲'))];
+    assert.ok(all.length >= 6, 'copies and PDFs: ' + all.length);
+    await answer(0);
+    await choose(session('جلسه ۲').locator('.more'), 'حذف از این دستگاه');
+    await until('question', async () => (await asked()).length);
+    assert.deepEqual(filesOf('جلسه ۲'), all);
+    await answer(1);
+    await choose(session('جلسه ۲').locator('.more'), 'حذف از این دستگاه');
+    await until('no longer saved', async () => await session('جلسه ۲').getAttribute('data-status') === 'none');
+    assert.deepEqual(filesOf('جلسه ۲'), []);
+    assert.deepEqual((await trashed()).map((f) => path.basename(f)).sort(), all.sort());
+    assert.deepEqual(filesOf('جلسه'), others);
+    assert.ok(await session('جلسه ۲').locator('.get').isVisible());
+    assert.equal(await session('جلسه ۲').locator('.more').isVisible(), false, 'there is nothing left to delete');
   });
+  await check('several at once: only saved ones can be chosen, by row, by course or all', async () => {
+    const checks = (selector) => ui.locator(selector).evaluateAll((els) => els.map((el) => el.getAttribute('aria-checked')));
+    await ui.locator('#pick').click();
+    assert.equal(await session('جلسه').count(), 2);
+    assert.ok(await ui.locator('#pick-delete').isDisabled() && await ui.locator('#pick-again').isDisabled());
+    await session('جلسه ۱').locator('.title').click();
+    assert.deepEqual(await checks('#classes .session .checkbox'), ['true', 'false']);
+    assert.deepEqual([await checks('#pick-all'), await checks('.course__line .checkbox')], [['mixed'], ['mixed']]);
+    assert.match(await ui.locator('#pick-count').textContent(), /^۱ جلسه، [۰-۹٫]+ مگابایت$/);
+    await shot('picking');
+    await course('ریاضی').locator('.course__line .checkbox').click();
+    assert.deepEqual([await checks('#pick-all'), await checks('#classes .session .checkbox')], [['true'], ['true', 'true']]);
+    await ui.locator('#pick-all').click();
+    assert.deepEqual(await checks('#classes .session .checkbox'), ['false', 'false']);
+    await session('جلسه ۳').locator('.checkbox').focus();
+    await ui.keyboard.press('Space');
+    assert.deepEqual(await checks('#classes .session .checkbox'), ['false', 'true']);
+    await ui.keyboard.press('Escape');
+    assert.ok(await ui.locator('#browsing').isVisible());
+    assert.equal(await ui.evaluate(() => document.activeElement.id), 'pick');
+  });
+  await check('a file that is in use stays, and the user is told', async () => {
+    await answer(1);
+    const locked = file('جلسه ۳');
+    await app.evaluate((_, f) => { global.locked = f; }, locked);
+    await choose(session('جلسه ۳').locator('.more'), 'حذف از این دستگاه');
+    await until('both messages', async () => (await asked()).length === 2);
+    assert.match((await asked())[1], /حذف نشد/);
+    assert.deepEqual(filesOf('جلسه ۳'), [path.basename(locked)]);
+    assert.equal(await session('جلسه ۳').getAttribute('data-status'), 'saved');
+    await app.evaluate(() => { global.locked = null; });
+  });
+  await check('delete and download again: one fresh copy of each, and the sound file stays', async () => {
+    await answer(1);
+    await ui.locator('#pick').click();
+    await ui.locator('#pick-all').click();
+    await ui.locator('#pick-again').click();
+    await until('list again', () => ui.locator('#browsing').isVisible());
+    await Promise.all([state('جلسه ۱', 'done', 90000), state('جلسه ۳', 'done', 90000)]);
+    assert.equal((await asked()).length, 1);
+    const name = 'جلسه ۱ - اسلاید و تخته_ مقدمه_معرفی - ۱۴۰۵_۰۷_۰۱';
+    assert.deepEqual(filesOf('جلسه ۱').sort(), [name + '.mp3', name + '.mp4', name + '.pdf'].sort());
+    assert.deepEqual(filesOf('جلسه ۳'), ['جلسه ۳ - اشتراک صفحه - ۱۴۰۵_۰۷_۰۳.mp4']);
+    assert.equal(probe(file('جلسه ۱')).kinds, 'aac+h264');
+  });
+
+  await noOthers();
 });

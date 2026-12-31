@@ -1,13 +1,14 @@
 'use strict';
 
-const { app, BrowserWindow, WebContentsView, Menu, dialog, ipcMain, nativeTheme, net, protocol, session, shell } = require('electron');
+const { app, BrowserWindow, WebContentsView, Menu, Notification, dialog, ipcMain, nativeTheme, net, protocol, session, shell } = require('electron');
 const fs = require('node:fs');
 const path = require('node:path');
 const { Readable } = require('node:stream');
 const { Account } = require('./account');
 const { Downloads } = require('./downloads');
-const { isPortalUrl, isPortalPage, mayNavigate, modeFor, asksForSignIn, signInPlace } = require('./rules');
+const { fileName, isPortalUrl, isPortalPage, mayNavigate, modeFor, asksForSignIn, signInPlace } = require('./rules');
 const { stylesFor } = require('./site-style');
+const { Updates } = require('./updates');
 
 const HOME = 'https://pooya.um.ac.ir/';
 const CREDIT = 'https://shekari.me'; // the maker of this app
@@ -58,7 +59,13 @@ app.userAgentFallback = app.userAgentFallback
 let main = null; // the app's window: { win, site, command() }
 let sendState = () => {};
 let account = null; // the saved sign-in, see account.js
-const downloads = new Downloads({ onChange: () => sendState(), signIn: signInByItself });
+const downloads = new Downloads({ onChange: () => { sendState(); updates.wake(); }, signIn: signInByItself });
+const updates = new Updates({
+  onChange: () => sendState(),
+  busy: () => downloads.active.some((job) => job.state !== 'paused'),
+  tell: tellAboutUpdate,
+  close: () => main?.win.close(),
+});
 
 // ---------------------------------------------------------------- app:// scheme and network bridge
 
@@ -158,6 +165,30 @@ function setLook(look) {
 }
 
 const background = () => (nativeTheme.shouldUseDarkColors ? '#060607' : '#f5f5f5');
+
+/** A notification of the system, for a window that is behind others. In the window itself a dialog says the same. */
+let notification = null; // kept, because a collected one no longer answers a click
+function tellAboutUpdate(version, ready) {
+  if (!main || main.win.isFocused() || !Notification.isSupported()) return;
+  const number = version.replace(/\d/g, (digit) => '۰۱۲۳۴۵۶۷۸۹'[digit]);
+  notification = new Notification({
+    title: ready ? `نسخهٔ ${number} آمادهٔ نصب است` : `نسخهٔ ${number} منتشر شد`,
+    body: ready ? 'برای نصب، برنامه را باز کنید.' : 'برای دریافت، برنامه را باز کنید.',
+  });
+  notification.on('click', () => {
+    updates.remind(); // the dialog comes back, also after «بعداً»
+    sendState();
+    showMain();
+  });
+  notification.show();
+}
+
+function showMain() {
+  if (!main) return;
+  if (main.win.isMinimized()) main.win.restore();
+  main.win.show();
+  main.win.focus();
+}
 
 function openExternal(url) {
   if (/^https?:\/\//i.test(url)) shell.openExternal(url);
@@ -335,6 +366,7 @@ function createMainWindow() {
       canGoBack: site.navigationHistory.canGoBack(),
       title: site.getTitle(),
       jobs: downloads.list(),
+      update: updates.state,
     });
     showInDock();
   };
@@ -409,6 +441,7 @@ function createMainWindow() {
         view.setBounds({ x, y, width, height });
       }
       const wasVisible = view.getVisible();
+      if (!usable && site.isFocused()) win.webContents.focus(); // or the keyboard would still write into the hidden page
       view.setVisible(Boolean(usable));
       if (usable && !wasVisible) site.focus();
     },
@@ -500,9 +533,14 @@ function createMainWindow() {
           if (file) name === 'show' ? shell.showItemInFolder(file) : shell.openPath(file);
           break;
         }
+        case 'delete': return removeSaved(value);
         case 'folder': shell.openPath(app.getPath('downloads')); break;
         case 'log': return downloads.find(value)?.log.join('\n') ?? '';
         case 'look': setLook(value); break;
+        case 'update-check': updates.check(true); break;
+        case 'update-auto': updates.setAuto(Boolean(value)); break;
+        case 'update-install': updates.install(); break;
+        case 'update-later': updates.postpone(); break;
         case 'credit': openExternal(CREDIT); break;
         case 'contact': openExternal(CONTACT); break;
         default: return false;
@@ -511,6 +549,58 @@ function createMainWindow() {
       return true;
     },
   };
+
+  /** Moves what was saved of some sessions to the trash, after asking. again: they are then downloaded once more. */
+  async function removeSaved({ urls, again } = {}) {
+    const chosen = (Array.isArray(urls) ? urls.slice(0, 500) : []).flatMap((url) => {
+      if (downloads.active.some((job) => job.url === url)) return [];
+      const course = main.courseOf(url);
+      const item = course?.sessions.find((one) => one.url === url);
+      const job = downloads.jobs.find((one) => one.url === url && one.state === 'done');
+      if (!item && !job) return [];
+      const from = item ? { url, title: item.title, course: course.title } : { url, title: job.title, course: job.course };
+      const taken = new Set(course?.sessions.filter((one) => one !== item).map((one) => fileName(one.title)));
+      const files = downloads.filesOf({ ...from, taken, listed: Boolean(item) });
+      const kind = files.some((file) => file.endsWith('.mp4')) ? 'video' : 'sound';
+      // What is not downloaded again stays: a sound file next to the video.
+      return files.length ? [{ ...from, kind, name: item?.name || job.title, files: files.filter((file) => !again || kind === 'sound' || !file.endsWith('.mp3')) }] : [];
+    });
+    if (!chosen.length) return true;
+    const fa = (number) => new Intl.NumberFormat('fa-IR').format(number);
+    const lines = (files) => [...files.slice(0, 6).map((file) => path.basename(file)), ...(files.length > 6 ? [`و ${fa(files.length - 6)} فایل دیگر`] : [])].join('\n');
+    const what = chosen.length === 1 ? `«${chosen[0].name}»` : `${fa(chosen.length)} جلسه`;
+    const trash = process.platform === 'win32' ? 'سطل بازیافت (Recycle Bin)' : 'سطل زباله (Trash)';
+    const choice = dialog.showMessageBoxSync(win, {
+      type: 'question',
+      message: again ? `${what} حذف و دوباره دانلود شود؟` : `${what} حذف شود؟`,
+      detail: `${lines(chosen.flatMap((one) => one.files))}\n\nفایل‌ها به ${trash} می‌روند و از آنجا برمی‌گردند.`,
+      buttons: ['انصراف', again ? 'حذف و دانلود دوباره' : 'حذف'],
+      defaultId: 1,
+      cancelId: 0,
+    });
+    if (choice !== 1) return false;
+    const left = [];
+    for (const { url, title, course, kind, files } of chosen) {
+      const before = left.length;
+      for (const file of files) {
+        try { await shell.trashItem(file); } catch { if (fs.existsSync(file)) left.push(file); }
+      }
+      if (left.length > before) continue;
+      downloads.forget(url);
+      if (again) downloads.add({ url, title, kind, course });
+    }
+    markSaved();
+    sendState();
+    if (left.length && !win.isDestroyed()) {
+      dialog.showMessageBoxSync(win, {
+        type: 'warning',
+        message: `${fa(left.length)} فایل حذف نشد`,
+        detail: `${lines(left)}\n\nشاید در برنامهٔ دیگری باز است. آن را ببندید و دوباره حذف کنید.`,
+        buttons: ['باشد'],
+      });
+    }
+    return true;
+  }
 
   /** Asks before unfinished downloads are lost. */
   const mayStopDownloads = (detail, stop) => {
@@ -543,7 +633,9 @@ function createMainWindow() {
 
   win.on('focus', () => { markSaved(); sendState(); }); // files may have been moved or deleted meanwhile
   win.on('close', (event) => {
-    if (!mayStopDownloads('با بستن برنامه این دانلودها لغو می‌شوند.', 'لغو و بستن برنامه')) event.preventDefault();
+    if (mayStopDownloads('با بستن برنامه این دانلودها لغو می‌شوند.', 'لغو و بستن برنامه')) return;
+    event.preventDefault();
+    updates.restart = false;
   });
   // One window is the whole app: hidden conversions must not keep it running.
   win.on('closed', () => {
@@ -689,11 +781,9 @@ function buildMenu() {
 if (!app.requestSingleInstanceLock()) {
   app.quit();
 } else {
-  app.on('second-instance', () => {
-    if (!main) return;
-    if (main.win.isMinimized()) main.win.restore();
-    main.win.focus();
-  });
+  app.on('second-instance', showMain);
+  app.on('will-quit', () => updates.finish());
+  if (process.platform === 'win32') app.setAppUserModelId('ir.adobeconnect.downloader'); // as in the shortcuts: notifications need it
 
   app.whenReady().then(() => {
     readLook();
@@ -706,6 +796,7 @@ if (!app.requestSingleInstanceLock()) {
       .setPermissionRequestHandler((_contents, permission, allow) => allow(permission === 'fullscreen'));
     Menu.setApplicationMenu(buildMenu());
     nativeTheme.on('updated', () => main?.win.setBackgroundColor(background()));
+    updates.start();
     createMainWindow();
   });
 }

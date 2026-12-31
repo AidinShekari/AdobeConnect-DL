@@ -19,6 +19,7 @@ let seenOpened = 0;
 let chosen = false; // has a course been opened, by the user or for them?
 const openCourses = new Set();
 const openDetails = new Map(); // address of a session → "details" or "log"
+let picked = null; // addresses of the sessions chosen for deleting, while the user is choosing
 let seenSignIns = new Set(); // downloads whose need for a sign-in has been shown
 
 // ---- small helpers ----
@@ -124,7 +125,10 @@ popover.append(menu);
 document.body.append(popover);
 let menuOwner = null;
 
-/** entries: { icon, text, run, danger, chosen }, or null for a line between two groups. chosen: true or false where one of several holds. */
+/**
+ * entries: { icon, text, note, run, danger, chosen, checked }, or null for a line between two groups.
+ * chosen: true or false where one of several holds. checked: true or false for something that is on or off.
+ */
 function openMenu(owner, entries) {
   menuOwner = owner;
   menu.replaceChildren(...entries.map((entry) => {
@@ -133,11 +137,13 @@ function openMenu(owner, entries) {
       popover.hidePopover();
       entry.run();
     });
-    el.setAttribute('role', entry.chosen === undefined ? 'menuitem' : 'menuitemradio');
+    const on = entry.chosen ?? entry.checked;
+    el.setAttribute('role', on === undefined ? 'menuitem' : entry.chosen === undefined ? 'menuitemcheckbox' : 'menuitemradio');
     el.tabIndex = -1;
     el.append(icon(entry.icon), make('span', '', entry.text));
-    if (entry.chosen !== undefined) el.setAttribute('aria-checked', String(entry.chosen));
-    if (entry.chosen) {
+    if (entry.note) el.append(make('span', 'menu-note', entry.note));
+    if (on !== undefined) el.setAttribute('aria-checked', String(on));
+    if (on) {
       const check = icon('check');
       check.classList.add('check');
       el.append(check);
@@ -149,7 +155,7 @@ function openMenu(owner, entries) {
   const { width, height } = popover.getBoundingClientRect();
   popover.style.left = `${Math.max(8, Math.min(innerWidth - width - 8, at.left))}px`;
   popover.style.top = `${at.bottom + 4 + height < innerHeight ? at.bottom + 4 : Math.max(8, at.top - height - 4)}px`;
-  ($('[aria-checked="true"]', menu) || $('.menu-item', menu)).focus();
+  ($('[role="menuitemradio"][aria-checked="true"]', menu) || $('.menu-item', menu)).focus();
 }
 popover.addEventListener('toggle', (event) => {
   const open = event.newState === 'open';
@@ -221,7 +227,7 @@ let sentSlot = '';
 function placeSite() {
   const view = document.body.dataset.view;
   const waiting = view === 'login' && !state?.login;
-  const slot = waiting ? null : $$('.slot').find((el) => el.offsetParent && el.offsetHeight);
+  const slot = waiting || $('#new-version').open ? null : $$('.slot').find((el) => el.offsetParent && el.offsetHeight);
   const box = slot?.getBoundingClientRect();
   const value = box ? { x: box.x, y: box.y, width: box.width, height: box.height } : null;
   if (JSON.stringify(value) === sentSlot) return;
@@ -259,6 +265,9 @@ const FILTERS = {
   saved: ['ذخیره‌شده', (item) => Boolean(item.saved?.video || item.saved?.sound)],
   failed: ['ناموفق', (item) => ['failed', 'sign-in'].includes(statusOf(item))],
 };
+
+/** Can the saved files of this session be deleted now? */
+const canPick = (item) => FILTERS.saved[1](item) && !ACTIVE.includes(statusOf(item));
 
 function stageOf(job) {
   const { stage, got, size: whole } = job.progress || {};
@@ -373,7 +382,38 @@ function menuOf(item) {
     ...(status !== 'none' ? [{ icon: 'online', text: 'پخش آنلاین', run: () => run('play', item.url) }] : []),
     ...(item.saved?.video && notes[item.url] ? [{ icon: 'time', text: 'نمای زمان کلاس', run: () => toggleDetails(item, 'details') }] : []),
     ...(job ? [{ icon: 'log', text: 'گزارش دانلود', run: () => toggleDetails(item, 'log') }] : []),
+    ...(canPick(item) ? [null, { icon: 'trash', text: 'حذف از این دستگاه', run: () => run('delete', { urls: [item.url] }), danger: true }] : []),
   ];
+}
+
+// ---- choosing several sessions ----
+
+/** checked: true, false or "mixed". */
+function setCheck(el, checked) { el.setAttribute('aria-checked', String(checked)); }
+function checkbox(label, onClick) {
+  const el = button('checkbox checkbox--secondary', null, onClick); // secondary: grey, to be seen on a white card
+  el.setAttribute('role', 'checkbox');
+  el.setAttribute('aria-label', label);
+  const control = make('span', 'checkbox__control');
+  control.append(icon('check'));
+  el.append(control);
+  return el;
+}
+/** All of them, or none if all of them are chosen already. */
+function pickAll(items) {
+  const all = items.every((item) => picked.has(item.url));
+  for (const { url } of items) all ? picked.delete(url) : picked.add(url);
+  render();
+}
+const checkOf = (items) => {
+  const count = items.filter((item) => picked.has(item.url)).length;
+  return count === 0 ? false : count === items.length || 'mixed';
+};
+function setPicking(on) {
+  if (Boolean(picked) === on) return;
+  picked = on ? new Set() : null;
+  render();
+  $(on ? '#pick-end' : '#pick').focus();
 }
 
 // ---- rows ----
@@ -390,7 +430,11 @@ function createSession(item) {
   const actions = make('div', 'actions');
   const own = make('div', 'actions own');
   actions.append(more, own); // the main button of every session is the last one, so they stand in one column
-  line.append(about, actions);
+  const check = checkbox('انتخاب ' + item.name, () => {});
+  line.append(check, about, actions);
+  line.addEventListener('click', () => { // the whole row is the box
+    if (picked) pickAll([row.item]);
+  });
 
   const bar = make('div', 'progress-bar progress-bar--sm');
   bar.setAttribute('role', 'progressbar');
@@ -415,6 +459,7 @@ function updateSession(row, item) {
   const status = statusOf(item);
   const job = jobOf(item);
   row.dataset.status = status;
+  setCheck($('.checkbox', row), Boolean(picked?.has(item.url)));
   const title = $('.title', row);
   setText(title, item.name);
   title.title = item.name;
@@ -488,14 +533,17 @@ function createCourse(course) {
   const all = button('button button--icon-only button--sm button--ghost button--quiet all', null, () => run('download-all', course.id));
   all.append(icon('all'));
   setTip(all, 'دانلود همهٔ جلسه‌های این درس');
-  line.append(toggle, all);
+  const check = checkbox('انتخاب همهٔ جلسه‌های ' + toFa(course.title), () => pickAll(row.sessions));
+  line.append(check, toggle, all);
   row.append(line, make('ul', 'sessions'));
   return row;
 }
 
 function updateCourse(row, course) {
-  const filtered = filter !== 'all';
-  const sessions = (course.sessions || []).filter(FILTERS[filter][1]);
+  const filtered = picked || filter !== 'all';
+  const sessions = (course.sessions || []).filter(picked ? canPick : FILTERS[filter][1]);
+  row.sessions = sessions;
+  if (picked) setCheck($('.course__line .checkbox', row), checkOf(sessions));
   const open = sessions.length > 0 && (filtered || openCourses.has(course.id)); // what was asked for is not hidden
   const title = $('.title', row);
   setText(title, toFa(course.title));
@@ -509,7 +557,7 @@ function updateCourse(row, course) {
   syncList($('.toggle .chips', row), chips, (chip) => chip.key, createChip, updateChip);
   const toggle = $('.toggle', row);
   toggle.disabled = !sessions.length || filtered;
-  row.toggleAttribute('data-filtered', filtered);
+  row.toggleAttribute('data-filtered', Boolean(filtered));
   toggle.setAttribute('aria-expanded', String(open));
   const all = $('.all', row);
   all.hidden = filtered || course.loose || !sessions.some((item) => !item.saved?.video && !ACTIVE.includes(statusOf(item)));
@@ -579,7 +627,23 @@ function renderClasses() {
     el.disabled = !count && el.dataset.filter !== filter;
     el.setAttribute('aria-pressed', String(el.dataset.filter === filter));
   });
-  const shown = filter === 'all' ? items : items.filter((course) => course.sessions?.some(FILTERS[filter][1]));
+  const saved = sessions.filter(canPick);
+  if (picked) {
+    for (const url of picked) if (!saved.some((item) => item.url === url)) picked.delete(url);
+    if (!saved.length) picked = null; // nothing is left to choose
+  }
+  const chosenOnes = saved.filter((item) => picked?.has(item.url));
+  $('#classes').toggleAttribute('data-picking', Boolean(picked));
+  $('#picking').hidden = !picked;
+  $('#browsing').hidden = Boolean(picked);
+  $('#pick').hidden = !saved.length;
+  if (picked) {
+    setCheck($('#pick-all'), checkOf(saved));
+    setText($('#pick-count'), chosenOnes.length ? `${number.format(chosenOnes.length)} جلسه، ${size(chosenOnes.reduce((sum, { saved: { videoSize, soundSize } }) => sum + videoSize + soundSize, 0))} مگابایت` : 'جلسه‌هایی را که می‌خواهید حذف کنید انتخاب کنید');
+    for (const name of ['#pick-again', '#pick-delete']) $(name).disabled = !chosenOnes.length;
+  }
+
+  const shown = picked ? items.filter((course) => course.sessions?.some(canPick)) : filter === 'all' ? items : items.filter((course) => course.sessions?.some(FILTERS[filter][1]));
   const refresh = $('#refresh');
   refresh.setAttribute('aria-busy', String(loading));
   refresh.disabled = loading;
@@ -597,6 +661,96 @@ function renderClasses() {
   $('#portal-count').hidden = !active;
   setText($('#portal-count'), `${number.format(active)} در حال دانلود`);
 }
+
+// ---- a new version of the app ----
+
+let closedCard = ''; // what the card said when the user closed it
+let postponed = 0; // the news about the new version that the user has answered with "later"
+
+const newsList = (ul, notes) => {
+  syncList(ul, notes, (note) => note, (note) => make('li', '', toFa(note)), () => {});
+  ul.hidden = !notes.length;
+};
+
+/** The card above the list, for all that needs no answer: { key, title, text, notes, retry }, or null. */
+function updateCard() {
+  const { phase, asked, current, updated } = state.update;
+  if (phase === 'checking') return { key: phase, title: 'در حال بررسی نسخهٔ تازه' };
+  if (phase === 'unchecked' && asked) return { key: phase, title: 'نسخهٔ تازه بررسی نشد', text: 'اتصال به GitHub برقرار نشد. اینترنت یا فیلترشکن را بررسی کنید.', retry: true };
+  if (phase === 'current' && asked) return { key: phase, title: `آخرین نسخه را دارید، ${toFa(current)}` };
+  if (updated) return { key: 'updated', title: `برنامه به نسخهٔ ${toFa(updated.version)} به‌روز شد`, notes: updated.notes };
+  return null;
+}
+function renderCard() {
+  const card = updateCard();
+  const box = $('#update');
+  box.hidden = !card || Boolean(picked) || closedCard === card.key;
+  if (box.hidden) return;
+  box.dataset.key = card.key;
+  setText($('h2', box), card.title);
+  setText($('p', box), card.text || '');
+  $('p', box).hidden = !card.text;
+  newsList($('ul', box), card.notes || []);
+  $('#update-go').hidden = !card.retry;
+}
+function checkForUpdate() {
+  closedCard = '';
+  run('update-check');
+}
+$('#update-go').addEventListener('click', checkForUpdate);
+$('#update-close').addEventListener('click', () => {
+  closedCard = $('#update').dataset.key;
+  render();
+});
+
+/** The new version itself is a dialog. It comes at every start until the version is installed. */
+function renderNewVersion() {
+  const { phase, version, notes, size: bytes, percent, news, wanted, page, byHand, atQuit, auto } = state.update;
+  const box = $('#new-version');
+  const { view } = document.body.dataset;
+  const waits = ['available', 'loading', 'ready', 'failed'].includes(phase) && news > postponed
+    && !picked && view !== 'step' && !(view === 'main' && tab === 'portal'); // not in the middle of something else
+  if (!waits) {
+    if (box.open) box.close('for now');
+    return;
+  }
+  setText($('h2', box), `نسخهٔ ${toFa(version)} منتشر شد`);
+  newsList($('ul', box), notes);
+  const by = page ? 'این نسخه را از صفحهٔ دانلود بگیرید و نصب کنید.'
+    : byHand ? 'فایل نصب باز می‌شود. برنامه را ببندید و نسخهٔ تازه را نصب کنید.'
+      : 'برنامه بسته می‌شود و نسخهٔ تازه باز می‌شود.' + (auto && atQuit ? ' اگر الان نه، با بستن برنامه خودش نصب می‌شود.' : '');
+  setText($('p', box), phase === 'failed' ? 'دریافت نشد. اینترنت یا فیلترشکن را بررسی کنید. ادامه از همان جا گرفته می‌شود.'
+    : !wanted ? by
+      : percent < 100 ? `در حال دریافت، ${number.format(percent)}٪ از ${size(bytes)} مگابایت` : 'در حال آماده‌سازی');
+  const bar = $('.progress-bar', box);
+  bar.hidden = !wanted;
+  bar.setAttribute('aria-valuenow', String(percent));
+  $('.progress-bar__fill', bar).style.width = `${percent}%`;
+  const go = $('#new-version-go');
+  setText(go, page ? 'صفحهٔ دانلود' : phase === 'failed' ? 'تلاش دوباره' : phase === 'ready' || !bytes ? 'به‌روزرسانی' : `به‌روزرسانی، ${size(bytes)} مگابایت`);
+  go.disabled = wanted;
+  if (box.open) return;
+  if (popover.matches(':popover-open')) popover.hidePopover();
+  box.showModal();
+}
+function postpone() {
+  postponed = state.update.news;
+  $('#new-version').close('for now');
+  run('update-later');
+}
+$('#new-version-go').addEventListener('click', () => {
+  if (state.update.page) postpone(); // the browser is in front now
+  run('update-install');
+});
+$('#new-version-later').addEventListener('click', postpone);
+$('#new-version').addEventListener('cancel', (event) => { // the Escape key
+  event.preventDefault();
+  postpone();
+});
+$('#new-version').addEventListener('close', ({ target: box }) => { // comes later: it may be open again by then
+  if (box.returnValue !== 'for now' && !box.open) postpone();
+  box.returnValue = '';
+});
 
 // ---- drawing the whole state ----
 
@@ -621,7 +775,9 @@ function render() {
 
   keepNotes();
   renderClasses();
+  renderCard();
   if (view !== 'main') tab = 'classes';
+  renderNewVersion();
   $$('.tab').forEach((el) => el.classList.toggle('open', el.id === tab));
   setText($('#page-title'), state.error ? 'پرتال دانشگاه' : state.title);
   $('#site-back').hidden = !state.canGoBack;
@@ -632,12 +788,22 @@ menuButton($('#account'), () => [
   { icon: 'page', text: 'پرتال دانشگاه', run: () => openTab('portal') },
   { icon: 'send', text: 'ارتباط با سازنده', run: () => run('contact') },
   null,
+  { icon: 'update', text: 'بررسی نسخهٔ تازه', note: toFa(state.update.current), run: checkForUpdate },
+  { icon: 'refresh', text: 'به‌روزرسانی خودکار', checked: state.update.auto, run: () => run('update-auto', !state.update.auto) },
+  null,
   { icon: 'leave', text: state.known ? 'خروج و پاک‌کردن رمز' : 'خروج از حساب', run: () => run('sign-out'), danger: true },
 ]);
 $$('.look').forEach((el) => menuButton(el, () => [['light', 'sun', 'روشن'], ['dark', 'moon', 'تیره'], ['system', 'system', 'مطابق سیستم']]
   .map(([look, name, text]) => ({ icon: name, text, chosen: state.look === look, run: () => run('look', look) }))));
 $$('[data-tab]').forEach((el) => el.addEventListener('click', () => openTab(el.dataset.tab)));
 $$('[data-run]').forEach((el) => el.addEventListener('click', () => run(el.dataset.run, false)));
+$('#pick').addEventListener('click', () => setPicking(true));
+$('#pick-end').addEventListener('click', () => setPicking(false));
+$('#pick-all').addEventListener('click', () => pickAll(allCourses().flatMap((course) => course.sessions || []).filter(canPick)));
+for (const [name, again] of [['#pick-delete', false], ['#pick-again', true]]) {
+  $(name).addEventListener('click', async () => { if (await run('delete', { urls: [...picked], again })) setPicking(false); });
+}
+document.addEventListener('keydown', (event) => { if (event.key === 'Escape' && picked && !popover.matches(':popover-open')) setPicking(false); });
 $('#show-all').addEventListener('click', () => { filter = 'all'; render(); });
 $('#site-back').addEventListener('click', () => run('back'));
 $('#step-back').addEventListener('click', () => (state.mode === 'login' ? run('plain-login', true) : run('sign-in')));

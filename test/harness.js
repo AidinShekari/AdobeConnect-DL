@@ -1,6 +1,7 @@
 'use strict';
 // Starts a packaged (or development) app against the fixture server, with the helpers all suites need.
 // The app itself has no test mode: Chromium's own switches point every host name at the local server.
+const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
@@ -30,7 +31,7 @@ async function suite(name, body) {
   const say = (text) => console.log(`${name.padEnd(8)} ${text}`);
   const check = async (what, run) => {
     try { await run(); say('ok   ' + what); }
-    catch (e) { failures.push(what); say('FAIL ' + what + '\n     ' + String(e.message).split('\n').slice(0, 12).join('\n     ')); }
+    catch (e) { failures.push(what); say('FAIL ' + what + '\n     ' + String(e.message).split('\n').filter((_, i, all) => i < 12 || i > all.length - 8).join('\n     ')); }
   };
   const tmp = fs.mkdtempSync(path.join(process.env.E2E_TMP || os.tmpdir(), 'acd-e2e-'));
   const downloads = path.join(tmp, 'downloads');
@@ -46,10 +47,10 @@ async function suite(name, body) {
   const file = (text, ending = '.mp4') => saved(text, ending).sort().at(-1);
   const newest = (text) => saved(text, '.mp4').sort((a, b) => fs.statSync(a).mtimeMs - fs.statSync(b).mtimeMs).at(-1);
 
-  const start = async () => {
+  const start = async (program = executable) => {
     const app = await _electron.launch({
-      executablePath: executable,
-      args: [...(executable ? [] : [path.join(__dirname, '..')]),
+      executablePath: program,
+      args: [...(program ? [] : [path.join(__dirname, '..')]),
         `--user-data-dir=${profile}`,
         `--host-resolver-rules=MAP * 127.0.0.1:${server.port}`,
         '--no-proxy-server', // the machine may have a system proxy, which could not see the local server
@@ -62,14 +63,22 @@ async function suite(name, body) {
     Object.assign(running, { app, closed: false });
     app.on('close', () => { running.closed = true; });
     // Keep test files out of the real Downloads folder, and never open the user's browser or Finder.
-    await app.evaluate(({ app: a, shell: s, dialog }, dir) => {
+    await app.evaluate(({ app: a, shell: s, dialog, Notification }, dir) => {
       a.setPath('downloads', dir);
       global.opened = [];
+      global.trashed = [];
       global.asked = [];
+      global.notified = [];
       global.answer = 0;
       s.openExternal = async (url) => { global.opened.push(url); };
       s.showItemInFolder = (file) => { global.opened.push(file); };
       s.openPath = async (file) => { global.opened.push('open ' + file); return ''; };
+      s.trashItem = async (file) => { // not into the real trash
+        if (file === global.locked) throw new Error('in use');
+        global.trashed.push(file);
+        process.getBuiltinModule('node:fs').rmSync(file);
+      };
+      Notification.prototype.show = function () { global.notified.push(this.title); global.notification = this; };
       dialog.showMessageBoxSync = (_win, options) => { global.asked.push(options.message); return global.answer; };
     }, downloads);
 
@@ -154,8 +163,15 @@ async function suite(name, body) {
     };
   };
 
+  const noOthers = () => check('nothing was sent to an outside host, and GitHub is only asked for a new version', () => {
+    const known = ['oauth.um.ac.ir', 'pooya.um.ac.ir', 'webinar1.um.ac.ir', 'github.com'];
+    assert.deepEqual([...new Set(server.requests.map((r) => r.host))].filter((host) => !known.includes(host)), []);
+    const github = server.requests.filter((r) => r.host === 'github.com');
+    assert.ok(github.every((r) => r.pathname.startsWith('/AidinShekari/AdobeConnect-DL/releases/') && !r.cookie), 'without cookies');
+  });
+
   try {
-    await body({ start, check, until, server, downloads, math, physics, file, newest, profile, tmp, shots, running });
+    await body({ start, check, noOthers, until, server, downloads, math, physics, file, newest, profile, tmp, shots, running });
   } catch (e) {
     failures.push('run');
     say('FAIL run stopped: ' + e.stack);

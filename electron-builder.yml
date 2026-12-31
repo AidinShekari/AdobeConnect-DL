@@ -2,6 +2,7 @@ appId: ir.adobeconnect.downloader
 productName: Adobe Connect Downloader
 copyright: Copyright © 2026 Shekari.me
 npmRebuild: false
+publish: null # no update files of electron-builder's own: build/latest.js makes latest.json
 files:
   - src/**/*
   - package.json
@@ -33,5 +34,6 @@ nsis:
   allowToChangeInstallationDirectory: true
   artifactName: Adobe-Connect-Downloader-Setup-${version}.${ext}
   differentialPackage: false
-  # elevate.exe is only for automatic updates, which this app does not have: one unsigned program less for virus scanners.
+  # elevate.exe is for electron-updater, which this app does not use (see src/updates.js): one unsigned program less for
+  # virus scanners. The installer asks for the administrator by itself where it needs one.
   packElevateHelper: false

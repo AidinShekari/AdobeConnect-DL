@@ -1,10 +1,11 @@
 name: Windows check
-# Takes the Windows files of a release, scans them with Microsoft Defender, installs the app and runs the tests against it.
+# Takes the Windows files of a release, scans them with Microsoft Defender, installs the app, runs the tests against it and
+# lets it update itself to a higher version that is built here.
 on:
   workflow_dispatch:
     inputs:
       tag:
-        description: Release to check, such as v1.4.0 (a draft works too)
+        description: Release to check, such as v1.5.0 (a draft works too)
         required: true
 
 permissions:
@@ -13,7 +14,7 @@ permissions:
 jobs:
   check:
     runs-on: windows-latest
-    timeout-minutes: 30
+    timeout-minutes: 45
     steps:
       - uses: actions/checkout@v4
         with:
@@ -23,7 +24,9 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           TAG: ${{ inputs.tag }}
         run: |
-          gh release download $env:TAG --repo $env:GITHUB_REPOSITORY --dir files --pattern '*Setup*.exe' --pattern '*win*.zip'
+          gh release download $env:TAG --repo $env:GITHUB_REPOSITORY --dir files --pattern '*Setup*.exe' --pattern '*win*.zip' --pattern latest.json
+          node build/latest.js --check files
+          if ($LASTEXITCODE) { throw 'latest.json is not about these files' }
           Get-FileHash files\* | Format-List Path, Hash
       - name: Scan them with Microsoft Defender
         run: |
@@ -55,6 +58,15 @@ jobs:
         env:
           E2E_SLOW: 4
         run: node test/run.js "C:\acd\Adobe Connect Downloader.exe"
+      - name: Update the installed app
+        env:
+          E2E_SLOW: 4
+        run: |
+          npx electron-builder --win nsis --publish never '-c.extraMetadata.version=99.0.0' '-c.directories.output=next'
+          if ($LASTEXITCODE) { throw 'the higher version was not built' }
+          $env:E2E_NEXT = (Get-ChildItem next\*Setup*.exe).FullName
+          $env:E2E_OLD = (Get-ChildItem files\*Setup*.exe).FullName
+          node test/updates.e2e.js "C:\acd\Adobe Connect Downloader.exe"
       - name: Uninstall
         run: |
           Start-Process (Get-ChildItem C:\acd\Uninstall*.exe).FullName -ArgumentList '/S', '/currentuser' -Wait

@@ -307,8 +307,9 @@ async function startServer(dir) {
   // range: can the recording server send the rest of a file? speed: bytes a second for its larger files together, 0 for all at once.
   // late: milliseconds until the recording server refuses a stranger who asks for a recording.
   // step: milliseconds between the 24 pieces of the one file that always comes slowly.
+  // release: the newest version of the app on GitHub, { latest, files: { name: Buffer } }. cut: bytes after which its download breaks once.
   // password: what the servers accept now. captcha: the portal's form asks for one from the start.
-  const control = { down: false, captcha: false, noCourses: false, hidden: '', range: true, speed: 0, step: 100, late: 0, password: ACCOUNT.password, serverPassword: ACCOUNT.password };
+  const control = { down: false, captcha: false, noCourses: false, hidden: '', range: true, speed: 0, step: 100, late: 0, release: null, cut: 0, password: ACCOUNT.password, serverPassword: ACCOUNT.password };
   execFileSync('openssl', ['req', '-x509', '-newkey', 'rsa:2048', '-nodes', '-days', '2', '-subj', '/CN=um.ac.ir',
     '-keyout', path.join(dir, 'key.pem'), '-out', path.join(dir, 'cert.pem')], { stdio: 'ignore' });
   const files = buildFiles(dir);
@@ -320,7 +321,7 @@ async function startServer(dir) {
     const host = req.headers.host;
     const { pathname, searchParams } = new URL(req.url, 'https://x');
     const signedIn = /BREEZESESSION=ok/.test(req.headers.cookie || '');
-    requests.push({ host, method: req.method, pathname, url: req.url, range: req.headers.range, signedIn, agent: req.headers['user-agent'] });
+    requests.push({ host, method: req.method, pathname, url: req.url, range: req.headers.range, cookie: req.headers.cookie, signedIn, agent: req.headers['user-agent'] });
     const html = (body, headers = {}) => { res.writeHead(200, { 'content-type': 'text/html; charset=utf-8', ...headers }); res.end(body); };
 
     const go = (location, headers = {}) => { res.writeHead(302, { location, ...headers }); res.end(); };
@@ -364,6 +365,19 @@ async function startServer(dir) {
           + (course.id === '101' ? `<script>document.addEventListener('DOMContentLoaded', () => setTimeout(() => document.querySelector('table').insertAdjacentHTML('beforeend',
             '<tr><td>4</td><td>webinar1</td><td>جلسهٔ دیرآمده</td><td></td><td>90</td><td><a href="https://webinar1.um.ac.ir/plate/">پخش</a></td></tr>'), 600))</script>` : ''));
       }
+    }
+    if (host === 'github.com') {
+      const { latest, files: assets = {} } = control.release || {};
+      const [, name] = /^\/AidinShekari\/AdobeConnect-DL\/releases\/(?:latest\/download|download\/v[\d.]+)\/([\w.-]+)$/.exec(pathname) || [];
+      const whole = latest && (name === 'latest.json' ? Buffer.from(JSON.stringify(latest)) : assets[name]);
+      if (!whole) { res.writeHead(404); return res.end(); }
+      if (!searchParams.has('file')) return go(`${pathname}?file`); // GitHub hands over to another address
+      const from = Number((/^bytes=(\d+)-$/.exec(req.headers.range || '') || [])[1]) || 0;
+      res.writeHead(from ? 206 : 200, { 'content-type': 'application/octet-stream', 'content-length': whole.length - from });
+      if (!control.cut || name === 'latest.json') return res.end(whole.subarray(from));
+      const { cut } = control;
+      control.cut = 0;
+      return res.write(whole.subarray(from, from + cut), () => setTimeout(() => res.destroy(), 300));
     }
     if (host === 'webinar1.um.ac.ir') {
       if (pathname === '/system/login') {
