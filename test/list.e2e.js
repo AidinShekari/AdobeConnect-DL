@@ -43,7 +43,7 @@ suite('list', async ({ start, check, noOthers, server, running }) => {
     await until('no tooltip', async () => !await tip.isVisible());
     await ui.locator('.filter[data-filter="all"]').focus();
     const tips = [];
-    for (let i = 0; i < 10; i++) {
+    for (let i = 0; i < 14; i++) {
       await ui.keyboard.press('Tab');
       if (await tip.isVisible()) tips.push(await tip.textContent());
     }

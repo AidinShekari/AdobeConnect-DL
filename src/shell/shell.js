@@ -15,6 +15,8 @@ const size = (bytes) => number.format(bytes < 10485760 ? Math.max(0.1, bytes / 1
 let state = null;
 let tab = 'classes';
 let filter = 'all';
+let term = ''; // the semester the user has chosen; without a choice it is the latest one
+let shownTerm = '';
 let seenOpened = 0;
 let chosen = false; // has a course been opened, by the user or for them?
 const openCourses = new Set();
@@ -317,6 +319,7 @@ function chipsOf(item, status, job) {
     chips.push({ key: 'partial', text: `ضبط ناقص، صدا ${clock(note.timeline.sound)} از ${clock(note.timeline.whole)}`, tone: 'warning', icon: 'alert', run: open });
   }
   if (note?.warnings.length) chips.push({ key: 'notes', text: `${number.format(note.warnings.length)} نکته`, tone: 'default', icon: 'info', run: open });
+  if (item.closed && status === 'none' && !termClosed) chips.push({ key: 'closed', text: 'بدون لینک ضبط', tone: 'default' });
   if (item.date) chips.push({ key: 'date', text: toFa(item.date), tone: 'default' });
   if (/^[\d۰-۹]+$/.test(item.minutes || '')) chips.push({ key: 'minutes', text: `${minutes} دقیقه`, tone: 'default' });
   return chips;
@@ -336,6 +339,7 @@ function updateChip(el, chip) {
 
 /** The buttons of a session. The first one is what most people want next. */
 function actionsOf(item, status, job) {
+  if (item.closed && status === 'none') return [];
   const get = { key: 'get', icon: 'download', tip: 'دانلود', run: () => run('download', item.url), main: true };
   switch (status) {
     case 'none': return [
@@ -345,7 +349,7 @@ function actionsOf(item, status, job) {
     case 'sound': return [
       { key: 'show', icon: 'folder', tip: 'نمایش در پوشه', run: () => run('show', item.url) },
       { key: 'open', icon: 'play', tip: status === 'saved' ? 'پخش ویدیو' : 'پخش صدا', run: () => run('open-file', item.url), main: status === 'saved' },
-      ...(status === 'sound' ? [{ ...get, tip: 'دانلود ویدیو' }] : [])];
+      ...(status === 'sound' && !item.closed ? [{ ...get, tip: 'دانلود ویدیو' }] : [])];
     case 'failed': return [
       { key: 'cancel', icon: 'close', tip: 'برداشتن از فهرست', run: () => run('cancel', job.id) },
       { key: 'retry', icon: 'retry', tip: 'تلاش دوباره', run: () => run('retry', job.id), main: true }];
@@ -375,11 +379,11 @@ function menuOf(item) {
   const status = statusOf(item);
   const active = ACTIVE.includes(status);
   const job = state.jobs.find((one) => one.url === item.url && one.state !== 'queued');
-  const again = !active && status !== 'none';
+  const again = !active && status !== 'none' && !item.closed;
   return [
     ...(again && item.saved?.video ? [{ icon: 'download', text: 'دانلود دوباره', run: () => run('download', item.url) }] : []),
     ...(again ? [{ icon: 'sound', text: 'دانلود فقط صدا', run: () => run('download-sound', item.url) }] : []),
-    ...(status !== 'none' ? [{ icon: 'online', text: 'پخش آنلاین', run: () => run('play', item.url) }] : []),
+    ...(status !== 'none' && !item.closed ? [{ icon: 'online', text: 'پخش آنلاین', run: () => run('play', item.url) }] : []),
     ...(item.saved?.video && notes[item.url] ? [{ icon: 'time', text: 'نمای زمان کلاس', run: () => toggleDetails(item, 'details') }] : []),
     ...(job ? [{ icon: 'log', text: 'گزارش دانلود', run: () => toggleDetails(item, 'log') }] : []),
     ...(canPick(item) ? [null, { icon: 'trash', text: 'حذف از این دستگاه', run: () => run('delete', { urls: [item.url] }), danger: true }] : []),
@@ -551,7 +555,7 @@ function updateCourse(row, course) {
   const count = (name) => sessions.filter(FILTERS[name][1]).length;
   const [active, failed] = [count('active'), count('failed')];
   const chips = [{ key: 'count', tone: 'default', text: sessions.length ? `${number.format(sessions.length)} جلسه`
-    : course.sessions ? 'جلسهٔ ضبط‌شده ندارد' : (course.failed || !state.courses.loading ? 'خوانده نشد' : 'در حال خواندن') }];
+    : course.sessions ? 'جلسهٔ ضبط‌شده ندارد' : (course.failed || !isReading(shownTerm) ? 'خوانده نشد' : 'در حال خواندن') }];
   if (!open && active) chips.push({ key: 'active', tone: 'accent', text: `${number.format(active)} در حال دانلود` });
   if (!open && failed) chips.push({ key: 'failed', tone: 'danger', text: `${number.format(failed)} ناموفق` });
   syncList($('.toggle .chips', row), chips, (chip) => chip.key, createChip, updateChip);
@@ -560,7 +564,7 @@ function updateCourse(row, course) {
   row.toggleAttribute('data-filtered', Boolean(filtered));
   toggle.setAttribute('aria-expanded', String(open));
   const all = $('.all', row);
-  all.hidden = filtered || course.loose || !sessions.some((item) => !item.saved?.video && !ACTIVE.includes(statusOf(item)));
+  all.hidden = filtered || course.loose || !sessions.some((item) => !item.closed && !item.saved?.video && !ACTIVE.includes(statusOf(item)));
   $('.sessions', row).hidden = !open;
   syncList($('.sessions', row), open ? sessions : [], (item) => item.url, createSession, updateSession);
 }
@@ -592,27 +596,68 @@ for (const [name, [text]] of Object.entries(FILTERS)) {
   filters.append(el);
 }
 
+// ---- semesters ----
+
+const PARTS = { 1: 'نیمسال اول', 2: 'نیمسال دوم', 3: 'تابستان' };
+let terms = []; // the semesters with courses, the latest first; empty if the portal does not say which one it is
+let termClosed = false; // does the portal give no link to any recording of the semester that is shown?
+
+/** What is in no semester, such as a course opened on the portal, stands with the latest one. */
+const inTerm = (course, wanted) => (course.term || terms[0] || '') === wanted;
+const isReading = (wanted) => state.courses.reading.includes(!wanted || wanted === state.courses.latest ? 'latest' : wanted);
+
+function createTerm(id) {
+  const [year, part] = id.split('-').map(Number);
+  const el = button('chip filter', null, () => { term = id; render(); $('.courses').scrollTop = 0; });
+  el.append(make('span', '', `${PARTS[part]} ${toFa(part === 3 ? year + 1 : year)}`), make('span', 'count')); // the summer that ends the year
+  return el;
+}
+
+function renderTerms(items) {
+  $('.terms').hidden = terms.length < 2 || Boolean(picked);
+  syncList($('.terms'), terms, (id) => id, createTerm, (el, id) => {
+    el.setAttribute('aria-pressed', String(id === shownTerm));
+    const active = id === shownTerm ? 0 : items.filter((course) => inTerm(course, id)).flatMap((course) => course.sessions || []).filter(FILTERS.active[1]).length;
+    setText($('.count', el), active ? `${number.format(active)} در حال دانلود` : '');
+  });
+}
+
+/** Shows the chosen semester, or the latest one. The sessions of an earlier one are read when it is first looked at. */
+function settleTerm() {
+  terms = [...new Set(state.courses.items.map((course) => course.term).filter(Boolean))].sort().reverse();
+  if (!state.courses.items.length) term = ''; // signed out
+  const next = terms.includes(term) ? term : terms[0] || '';
+  if (next === shownTerm) return;
+  shownTerm = next;
+  if (next !== state.courses.latest) run('term', next);
+}
+
 function renderClasses() {
-  const { loading, failed } = state.courses;
+  const { failed } = state.courses;
   if (state.opened && state.opened.count !== seenOpened) { // just opened on the portal
     seenOpened = state.opened.count;
     openCourses.add(state.opened.id);
+    term = state.courses.items.find((course) => course.id === state.opened.id)?.term || '';
     chosen = true;
     tab = 'classes';
     filter = 'all';
   }
-  const items = allCourses();
+  const everything = allCourses();
   // A download that needs the user must not wait unseen in a closed course or behind the portal.
   const signIns = new Set(state.jobs.filter((job) => job.state === 'failed' && job.signIn).map((job) => job.id));
   for (const job of state.jobs) {
     if (!signIns.has(job.id) || seenSignIns.has(job.id)) continue;
-    const course = items.find((one) => one.sessions?.some((item) => item.url === job.url));
+    const course = everything.find((one) => one.sessions?.some((item) => item.url === job.url));
     if (course) openCourses.add(course.id);
+    term = course?.term || '';
     chosen = true;
     tab = 'classes';
     if (filter !== 'failed') filter = 'all';
   }
   seenSignIns = signIns;
+  settleTerm();
+  const items = everything.filter((course) => inTerm(course, shownTerm));
+  const loading = isReading(shownTerm) || (!items.length && state.courses.reading.includes('earlier'));
   const first = items.find((course) => course.sessions?.length);
   if (!chosen && !loading && first) {
     openCourses.add(first.id);
@@ -620,7 +665,8 @@ function renderClasses() {
   }
 
   const sessions = items.flatMap((course) => course.sessions || []);
-  $$('.filter').forEach((el) => {
+  termClosed = shownTerm !== state.courses.latest && sessions.every((item) => item.closed) && sessions.some((item) => statusOf(item) === 'none');
+  $$('.filters .filter').forEach((el) => {
     const count = sessions.filter(FILTERS[el.dataset.filter][1]).length;
     setText($('.count', el), number.format(count));
     el.hidden = !sessions.length;
@@ -635,12 +681,14 @@ function renderClasses() {
   const chosenOnes = saved.filter((item) => picked?.has(item.url));
   $('#classes').toggleAttribute('data-picking', Boolean(picked));
   $('#picking').hidden = !picked;
+  $('#term-note').hidden = !termClosed || Boolean(picked);
   $('#browsing').hidden = Boolean(picked);
   $('#pick').hidden = !saved.length;
   if (picked) {
     setCheck($('#pick-all'), checkOf(saved));
     setText($('#pick-count'), chosenOnes.length ? `${number.format(chosenOnes.length)} جلسه، ${size(chosenOnes.reduce((sum, { saved: { videoSize, soundSize } }) => sum + videoSize + soundSize, 0))} مگابایت` : 'جلسه‌هایی را که می‌خواهید حذف کنید انتخاب کنید');
-    for (const name of ['#pick-again', '#pick-delete']) $(name).disabled = !chosenOnes.length;
+    $('#pick-delete').disabled = !chosenOnes.length;
+    $('#pick-again').disabled = !chosenOnes.some((item) => !item.closed);
   }
 
   const shown = picked ? items.filter((course) => course.sessions?.some(canPick)) : filter === 'all' ? items : items.filter((course) => course.sessions?.some(FILTERS[filter][1]));
@@ -657,7 +705,8 @@ function renderClasses() {
   $('#classes .choices').hidden = loading || filter !== 'all';
   $('#show-all').hidden = filter === 'all';
   syncList($('.courses'), shown, (course) => course.id, createCourse, updateCourse);
-  const active = sessions.filter(FILTERS.active[1]).length;
+  renderTerms(everything);
+  const active = everything.flatMap((course) => course.sessions || []).filter(FILTERS.active[1]).length;
   $('#portal-count').hidden = !active;
   setText($('#portal-count'), `${number.format(active)} در حال دانلود`);
 }
@@ -796,10 +845,10 @@ menuButton($('#account'), () => [
 $$('.look').forEach((el) => menuButton(el, () => [['light', 'sun', 'روشن'], ['dark', 'moon', 'تیره'], ['system', 'system', 'مطابق سیستم']]
   .map(([look, name, text]) => ({ icon: name, text, chosen: state.look === look, run: () => run('look', look) }))));
 $$('[data-tab]').forEach((el) => el.addEventListener('click', () => openTab(el.dataset.tab)));
-$$('[data-run]').forEach((el) => el.addEventListener('click', () => run(el.dataset.run, false)));
+$$('[data-run]').forEach((el) => el.addEventListener('click', () => run(el.dataset.run, el.dataset.run === 'refresh' ? shownTerm : false)));
 $('#pick').addEventListener('click', () => setPicking(true));
 $('#pick-end').addEventListener('click', () => setPicking(false));
-$('#pick-all').addEventListener('click', () => pickAll(allCourses().flatMap((course) => course.sessions || []).filter(canPick)));
+$('#pick-all').addEventListener('click', () => pickAll(allCourses().filter((course) => inTerm(course, shownTerm)).flatMap((course) => course.sessions || []).filter(canPick)));
 for (const [name, again] of [['#pick-delete', false], ['#pick-again', true]]) {
   $(name).addEventListener('click', async () => { if (await run('delete', { urls: [...picked], again })) setPicking(false); });
 }

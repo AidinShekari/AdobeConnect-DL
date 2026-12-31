@@ -340,7 +340,10 @@ function createMainWindow() {
     encrypted: true, // where the password would be kept
     known: false, // is there a saved password?
   };
-  let wantCourses = true; // read them as soon as a portal page is there
+  // What is still to be read, as soon as a portal page is there: "latest", "earlier" (which terms were before it), or a term.
+  const toRead = new Set(['latest']);
+  const asked = new Set(); // what of it the page at hand is busy with
+  let allTerms = false; // are the earlier terms known?
   let renewed = false; // one new sign-in if the portal has forgotten this one
   let savedAt = -1;
   const files = new Map(); // address of a session → its files on this computer, for playing and showing them
@@ -359,6 +362,7 @@ function createMainWindow() {
     const finished = downloads.jobs.filter((job) => job.state === 'done').length;
     if (finished !== savedAt) markSaved();
     savedAt = finished;
+    state.courses.reading = state.error ? [] : [...toRead];
     win.webContents.send('shell:state', {
       ...state,
       look: nativeTheme.themeSource,
@@ -381,8 +385,28 @@ function createMainWindow() {
   // Failures are reported by did-fail-load; the promise only repeats them.
   const load = (url) => { site.loadURL(url).catch(() => {}); };
   const showLoginStyle = () => site.mainFrame.send('site:login-style', state.plainLogin);
+  const onPortal = () => state.mode === 'main' && !state.error && site.getURL().startsWith(HOME) && !site.isLoadingMainFrame();
+  /** Has the page at hand read what is still missing. */
+  const ask = () => {
+    if (!onPortal()) return;
+    for (const what of toRead) {
+      if (asked.has(what)) continue;
+      asked.add(what);
+      if (what === 'latest') state.courses.failed = false;
+      const [year, part] = (what === 'earlier' ? state.courses.latest : what).split('-').map(Number);
+      site.mainFrame.send('site:read', { what, year, part });
+    }
+  };
+  /** The page at hand can do it, unless it is lost or the last try has failed. */
+  const read = (what) => {
+    toRead.add(what);
+    if (onPortal() && !state.courses.failed && !renewed) return ask();
+    state.courses.failed = false;
+    load(HOME);
+  };
 
   site.on('did-navigate', (_event, url) => {
+    asked.clear(); // the page that was reading is gone
     state.error = null;
     state.login = null;
     const mode = modeFor(url);
@@ -397,14 +421,13 @@ function createMainWindow() {
         }, 20000);
       }
       state.encrypted = account.encrypted;
-      wantCourses = true;
+      toRead.add('latest');
     } else {
       state.signingIn = false;
       if (url.startsWith(HOME)) {
         account.accept(SIGN_IN_HOST, site.id);
         account.keepTyped();
       } else if (!isPortalPage(url)) account.typed = null;
-      if (state.courses.loading) wantCourses = true; // the page that was reading them is gone
     }
     state.mode = mode;
     state.host = new URL(url).hostname;
@@ -415,17 +438,14 @@ function createMainWindow() {
     if (!isMainFrame || code === -3) return; // -3: replaced by another navigation
     state.error = { url, code: description || String(code) };
     state.signingIn = false;
-    if (wantCourses) Object.assign(state.courses, { loading: false, failed: true });
+    asked.clear();
+    if (toRead.has('latest')) state.courses.failed = true;
     sendState();
   });
   site.on('did-stop-loading', () => {
     // The page did not report a form: show it as it is instead of waiting forever.
     if (state.mode === 'login' && !state.login && !state.signingIn) state.login = { found: false, height: 0 };
-    if (wantCourses && !state.error && state.mode === 'main' && site.getURL().startsWith(HOME)) {
-      wantCourses = false;
-      Object.assign(state.courses, { loading: true, failed: false });
-      site.mainFrame.send('site:read-courses');
-    }
+    ask();
     sendState();
   });
   for (const name of ['did-start-loading', 'did-navigate-in-page', 'page-title-updated']) site.on(name, () => sendState());
@@ -451,24 +471,38 @@ function createMainWindow() {
       state.login = { found, height: Math.min(900, Math.max(0, Math.round(height) || 0)) };
       sendState();
     },
-    /** News from readCourses() in the portal page: all courses, then the sessions of one after the other. */
+    /** News from read() in the portal page: the courses of a term, then the sessions of one after the other. */
     coursesSeen(message) {
       const { courses } = state;
+      const { what } = message;
+      if (!toRead.has(what)) return;
       if (Array.isArray(message.courses)) {
-        const found = message.courses.slice(0, 200).map((course) => ({ id: text(course?.id, 40), title: text(course?.title, 120), sessions: null, failed: false }));
-        for (const course of found) course.sessions = courses.items.find((old) => old.id === course.id)?.sessions ?? null;
-        courses.items = [...found, ...courses.items.filter((old) => old.visited && !found.some((course) => course.id === old.id))];
+        const term = termOf(message.term);
+        if (what === 'latest') courses.latest = term;
+        const known = new Map(courses.items.map((course) => [course.id, course]));
+        const found = message.courses.slice(0, 200)
+          .map((course) => ({ id: text(course?.id, 40), title: text(course?.title, 120), term, failed: false }))
+          .filter(({ id }) => what === 'latest' || !known.has(id) || known.get(id).visited || known.get(id).term === term);
+        for (const course of found) course.sessions = known.get(course.id)?.sessions ?? null;
+        const ids = new Set(found.map((course) => course.id));
+        const others = courses.items.filter((old) => !ids.has(old.id) && (old.visited || old.term !== term));
+        const age = (course) => course.term || courses.latest;
+        courses.items = [...found, ...others].sort((a, b) => age(b).localeCompare(age(a)));
       }
       const course = message.id && courses.items.find((item) => item.id === message.id);
-      if (course) Object.assign(course, message.failed ? { failed: true } : { sessions: cleanSessions(message.sessions), failed: false });
-      if (message.done) {
-        courses.loading = false;
-        courses.failed = Boolean(message.failed);
+      if (course) Object.assign(course, message.failed ? { failed: true } : { sessions: cleanSessions(message.sessions, course.id), failed: false });
+      if (message.done && message.failed && !renewed && what !== 'earlier') {
+        renewed = true;
+        load(HOME); // it stays in toRead
+      } else if (message.done) {
+        toRead.delete(what);
+        asked.delete(what);
+        if (what === 'latest') courses.failed = Boolean(message.failed);
+        if (what === 'earlier') allTerms = !message.failed;
         if (!message.failed) renewed = false;
-        else if (!renewed) {
-          renewed = true;
-          this.command('refresh');
-        }
+        // One after the other: the portal answers the requests of one user in turn, and this term comes first.
+        if (what === 'latest' && !message.failed && !allTerms && courses.latest) toRead.add('earlier');
+        ask();
       }
       markSaved();
       sendState();
@@ -479,8 +513,8 @@ function createMainWindow() {
       const name = text(title, 120).replace(/^جلسات درس\s*/, '');
       const key = text(id, 40) || name;
       let course = items.find((item) => item.id === key);
-      if (!course) items.push(course = { id: key, title: name || 'درس', visited: true });
-      Object.assign(course, { sessions: cleanSessions(sessions), failed: false });
+      if (!course) items.push(course = { id: key, title: name || 'درس', term: '', visited: true });
+      Object.assign(course, { sessions: cleanSessions(sessions, key), failed: false });
       if (fresh) state.opened = { id: key, count: (state.opened?.count || 0) + 1 };
       markSaved();
       sendState();
@@ -490,7 +524,8 @@ function createMainWindow() {
     open: (url, httpReferrer) => { site.loadURL(url, { httpReferrer }).catch(() => {}); },
     command(name, value) {
       const { items } = state.courses;
-      const download = (course, { url, title }, kind) => downloads.add({ url, title, kind, course: course.title });
+      const isEarlier = (term) => term !== state.courses.latest && items.some((course) => course.term && course.term === term);
+      const download = (course, { url, title, closed }, kind) => { if (!closed) downloads.add({ url, title, kind, course: course.title }); };
       switch (name) {
         case 'ready': break;
         case 'back': if (site.navigationHistory.canGoBack()) site.navigationHistory.goBack(); break;
@@ -498,15 +533,12 @@ function createMainWindow() {
         case 'sign-in': load(HOME); break;
         case 'plain-login': state.plainLogin = Boolean(value); showLoginStyle(); break;
         case 'refresh':
-          // The page at hand can do it, unless it is lost or the last try has failed.
-          if (state.mode === 'main' && !state.error && !state.courses.failed && !renewed && site.getURL().startsWith(HOME) && !site.isLoadingMainFrame()) {
-            Object.assign(state.courses, { loading: true, failed: false });
-            site.mainFrame.send('site:read-courses');
-          } else {
-            wantCourses = true;
-            Object.assign(state.courses, { loading: true, failed: false });
-            load(HOME);
-          }
+          // Between two terms the latest one is empty, and an earlier one is shown: then the new one may have begun.
+          if (isEarlier(value) && !items.some((course) => course.term === state.courses.latest)) toRead.add('latest');
+          read(isEarlier(value) ? value : 'latest');
+          break;
+        case 'term': // an earlier term is looked at: its sessions are read the first time
+          if (isEarlier(value) && !toRead.has(value) && items.some((course) => course.term === value && !course.sessions)) read(value);
           break;
         case 'sign-out': return signOut();
         case 'download':
@@ -520,7 +552,7 @@ function createMainWindow() {
           course?.sessions?.filter((item) => !item.saved.video).forEach((item) => download(course, item, 'video'));
           break;
         }
-        case 'play': if (this.courseOf(value)) playSession(value); break;
+        case 'play': if (this.courseOf(value)?.sessions.some((item) => item.url === value && !item.closed)) playSession(value); break;
         case 'pause': downloads.pause(value); break;
         case 'resume': downloads.resume(value); break;
         case 'cancel': downloads.cancel(value); break;
@@ -557,7 +589,7 @@ function createMainWindow() {
       const course = main.courseOf(url);
       const item = course?.sessions.find((one) => one.url === url);
       const job = downloads.jobs.find((one) => one.url === url && one.state === 'done');
-      if (!item && !job) return [];
+      if ((!item && !job) || (again && item?.closed)) return [];
       const from = item ? { url, title: item.title, course: course.title } : { url, title: job.title, course: job.course };
       const taken = new Set(course?.sessions.filter((one) => one !== item).map((one) => fileName(one.title)));
       const files = downloads.filesOf({ ...from, taken, listed: Boolean(item) });
@@ -624,7 +656,9 @@ function createMainWindow() {
     account.forget();
     for (const window of signInWindows.values()) window.close();
     Object.assign(state, { mode: 'start', courses: noCourses(), opened: null, known: false });
-    wantCourses = true;
+    toRead.clear();
+    toRead.add('latest');
+    allTerms = false;
     sendState();
     await session.fromPartition(PORTAL_PARTITION).clearStorageData();
     load(HOME);
@@ -655,19 +689,26 @@ const frameUrl = (event) => event.senderFrame?.url || '';
 const isAppPage = (event, host) => frameUrl(event).startsWith(`app://${host}/`);
 const text = (value, length) => String(value ?? '').replace(/\s+/g, ' ').trim().slice(0, length);
 
-const noCourses = () => ({ items: [], loading: true, failed: false });
+/** latest: the term the portal is in, such as "1405-1", or "" if it does not say. Items without a term belong to it. */
+const noCourses = () => ({ items: [], latest: '', reading: ['latest'], failed: false });
+const termOf = ({ year, part } = {}) => (Number.isInteger(year) && year > 1300 && year < 1600 && [1, 2, 3].includes(part) ? `${year}-${part}` : '');
 
-/** Sessions from a page of the portal. Their titles become file names, so no two may be the same. */
-function cleanSessions(list) {
+/**
+ * Sessions from a page of the portal. Their titles become file names, so no two may be the same.
+ * The portal gives no link for some: they are "closed", and get a made-up address, which only says which one it is.
+ */
+function cleanSessions(list, course) {
   const titles = new Set();
   return (Array.isArray(list) ? list : []).slice(0, 500).flatMap((item) => {
-    const url = recordingUrl(item?.url);
+    const closed = item?.url === null;
+    const link = recordingUrl(item?.url);
     const full = text(item?.title, 200);
-    if (!url || !full) return [];
+    if (!(link || closed) || !full) return [];
     let title = full;
     for (let n = 2; titles.has(title); n++) title = `${full} - ${n}`;
     titles.add(title);
-    return [{ url, title, name: text(item.name, 200) || title, date: text(item.date, 40), minutes: text(item.minutes, 10), saved: { video: false, sound: false } }];
+    const url = closed ? `closed:${course}/${title}` : link;
+    return [{ url, closed, title, name: text(item.name, 200) || title, date: text(item.date, 40), minutes: text(item.minutes, 10), saved: { video: false, sound: false } }];
   });
 }
 

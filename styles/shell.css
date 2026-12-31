@@ -84,12 +84,16 @@
   .tab { @apply hidden flex-col h-screen min-h-0; }
   .tab.open { @apply flex; }
   .filters { @apply flex items-center gap-2; }
+  .terms { @apply flex-none flex flex-wrap items-center gap-2 px-6 pb-3; }
+  #term-note { @apply flex-none mx-6 mb-3; }
   .filter { @apply h-8 gap-1.5 px-3 cursor-pointer; transition: background-color 100ms var(--ease-out), color 100ms var(--ease-out); }
   .filter:hover { --chip-bg: var(--default-hover); }
   .filter:disabled { @apply opacity-50 pointer-events-none; }
   .filter:focus-visible, .chip--button:focus-visible { @apply status-focused; }
   .filter[aria-pressed="true"] { --chip-bg: var(--accent); --chip-fg: var(--accent-foreground); }
+  .terms .filter[aria-pressed="true"] { --chip-bg: color-mix(in oklab, var(--accent) 26%, var(--background)); --chip-fg: var(--accent-soft-foreground); }
   .filter .count { @apply opacity-70; }
+  .count:empty { @apply hidden; }
   .filter[aria-pressed="true"] .count { @apply opacity-100; }
   :root[data-theme="light"] .look .icon:last-child, :root[data-theme="dark"] .look .icon:first-child { @apply hidden; }
   .tools { @apply ms-auto flex items-center gap-1 -me-2; }

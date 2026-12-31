@@ -264,6 +264,7 @@ function buildFiles(dir) {
   [listed([255, 255, 0]), swf(36, lossless([255, 0, 255, 255]), true)].forEach((s, i) => { files[`/_a7/666/default/data/slide${i}.swf`] = s; }); // yellow, cyan
   slides.forEach((s, i) => { files[`/_a7/111/default/data/slide${i}.swf`] = s; });
   [slides[0], swf(9, Buffer.from([255, 255, 255]), false), slides[2]].forEach((s, i) => { files[`/_a7/555/default/data/slide${i + 1}.swf`] = s; });
+  for (const name of Object.keys(files)) if (name.startsWith('/pfree/')) files[name.replace('pfree', 'pterm')] = files[name];
   return files;
 }
 
@@ -275,6 +276,17 @@ const COURSES = [
   { id: '102', title: 'فیزیک 2: موج/نور', sessions: [['pslow', 'جلسه ۴ - تمرین <b>&lt;img src=x&gt;</b>'], ['pbroken', 'جلسه ۵'], ['ptwo', 'جلسه ۶'], ['pmixed', 'جلسه ۷'], ['pfree', 'جلسه ۸'], ['pcut', 'جلسه ۹'], ['pcam', 'وب‌کم کنار اسلاید'], ['pface', 'فقط وب‌کم'], ['ppen', 'نوشتن روی PDF']] },
   { id: '103', title: 'کارگاه عمومی', sessions: [] },
 ];
+
+// Earlier terms, by year and semester. closed: the portal names the session without a link. The first two courses share a cell of the plan.
+const EARLIER = {
+  '1404-3': [{ id: '251', title: 'زبان تخصصی', sessions: [] }],
+  '1404-2': [
+    { id: '201', title: 'ریاضی عمومی 2 (1)', sessions: [['old1', 'مرور فصل ۱', 'closed'], ['old2', 'مرور فصل ۲', 'closed']] },
+    { id: '202', title: 'اندیشه اسلامی 1', sessions: [['old3', 'جلسهٔ آغاز', 'closed'], ['pterm', 'جلسهٔ پایان']] },
+    { id: '203', title: 'آزمایشگاه', sessions: [] },
+  ],
+  '1403-1': [{ id: '301', title: 'فارسی عمومی', sessions: [['old4', 'نگارش', 'closed']] }],
+};
 
 const ACCOUNT = { user: 'student', password: 'fixture-only' }; // exists only in this fixture
 
@@ -309,11 +321,12 @@ async function startServer(dir) {
   // step: milliseconds between the 24 pieces of the one file that always comes slowly.
   // release: the newest version of the app on GitHub, { latest, files: { name: Buffer } }. cut: bytes after which its download breaks once.
   // password: what the servers accept now. captcha: the portal's form asks for one from the start.
-  const control = { down: false, captcha: false, noCourses: false, hidden: '', range: true, speed: 0, step: 100, late: 0, release: null, cut: 0, password: ACCOUNT.password, serverPassword: ACCOUNT.password };
+  const control = { down: false, captcha: false, noCourses: false, noPlan: false, betweenTerms: false, hidden: '', range: true, speed: 0, step: 100, late: 0, release: null, cut: 0, password: ACCOUNT.password, serverPassword: ACCOUNT.password };
   execFileSync('openssl', ['req', '-x509', '-newkey', 'rsa:2048', '-nodes', '-days', '2', '-subj', '/CN=um.ac.ir',
     '-keyout', path.join(dir, 'key.pem'), '-out', path.join(dir, 'cert.pem')], { stdio: 'ignore' });
   const files = buildFiles(dir);
   const requests = [];
+  const plans = []; // the terms whose weekly plan was asked for
   let dropped = false;
   const sharing = new Set(); // answers that share the slow connection
 
@@ -351,16 +364,33 @@ async function startServer(dir) {
       if (pathname === '/framed') return html('<title>قاب</title><iframe src="/educ/educfac/VClassRecords.php?id=102" width="900" height="300"></iframe>');
       if (pathname === '/educ/educfac/IssueAck.php') {
         if (control.noCourses) return html('<h1>خطا</h1>');
+        const now = '<title>تائیدیه ترم</title><input type="hidden" name="EduYear" value="1405"><input type="hidden" name="EduSemester" value="1">';
+        if (control.betweenTerms) return html(now + '<table><tr><td>درسی نیست</td></tr></table>');
         // The links get their addresses from a script on click, so only data-courseid says which course it is.
-        return html('<title>تائیدیه ترم</title><table><tr>' + ['ردیف', 'کد درس', 'نام درس', 'واحد', 'عملیات'].map((h) => `<th>${h}</th>`).join('') + '</tr>'
+        return html(now + '<table><tr>' + ['ردیف', 'کد درس', 'نام درس', 'واحد', 'عملیات'].map((h) => `<th>${h}</th>`).join('') + '</tr>'
           + COURSES.map(({ id, title }, i) => `<tr><td>${i + 1}</td><td>22${id}</td><td>${title}</td><td>3</td><td><a class="btn btn-join" data-id="${id}" href="#">وبینار</a> <a class="btn btn-view-records" data-courseid="${id}" href="#">جلسات درس</a> <a href="https://webinar1.um.ac.ir/live${id}/">لینک مستقیم وبینار</a></td></tr>`).join('') + '</table>');
       }
+      if (pathname === '/educ/educfac/ShowStSchedule.php') {
+        if (control.noPlan) return html('<h1>خطا</h1>');
+        let body = '';
+        req.on('data', (d) => { body += d; }).on('end', () => {
+          // As in the portal: without IsNextPrev it is the plan of this term, whatever else was asked for.
+          const sent = new URLSearchParams(body);
+          const [year, part] = sent.get('IsNextPrev') === 'Yes' ? [sent.get('EduYear'), sent.get('semester')] : ['1405', '1'];
+          plans.push(`${year}-${part}`);
+          const one = ({ id, title }) => `${title}(2), نام استاد, (کلاس 12)<span title=""><i></i></span><span onclick="javascript:ShowCourseSyllabus(&quot;9${id}&quot;,&quot;${id}&quot;)" title="طرح درس"><i></i></span>`;
+          const [first, second, ...others] = EARLIER[`${year}-${part}`] || [];
+          const cells = [[first, second], ...others.map((course) => [course]), [first]].map((cell) => cell.filter(Boolean).map(one).join(' '));
+          html(`<title>برنامه کلاسی</title><form name="main_form" method="post"><input type="submit" name="btn_prev" value=" ترم قبل"><input type="hidden" name="EduYear" value="${year}"><input type="hidden" name="semester" value="${part}"><input type="hidden" name="IsNextPrev"></form><table><tr>${cells.map((cell) => `<td>${cell}</td>`).join('')}</tr></table>`);
+        });
+        return undefined;
+      }
       if (pathname === '/educ/educfac/VClassRecords.php') {
-        const found = COURSES.find((c) => c.id === searchParams.get('id'));
+        const found = [...COURSES, ...Object.values(EARLIER).flat()].find((c) => c.id === searchParams.get('id'));
         const course = { ...found, sessions: found.sessions.filter(([id]) => id !== control.hidden) };
         // Columns and links as in the portal: the link is an icon, plain http, and carries no sign-in.
         return html(`<title>جلسات درس ${course.title}</title><table><thead><tr>` + ['#', 'سرور', 'عنوان جلسه', 'تاریخ جلسه', 'مدت جلسه (دقیقه)', 'عملیات'].map((h) => `<th>${h}</th>`).join('') + '</tr></thead>'
-          + course.sessions.map(([id, title], i) => `<tr><td>${i + 1}</td><td>webinar1</td><td>${title}</td><td>۱۴۰۵/۰۷/۰${'۱۲۳۴۵۶۷۸۹'[i]}</td><td>90</td><td><a target="_blank" href="http://webinar1.um.ac.ir/${id}/"><i class="fa">p</i></a></td></tr>`).join('') + '</table>'
+          + course.sessions.map(([id, title, closed], i) => `<tr><td>${i + 1}</td><td>webinar1</td><td>${title}</td><td>۱۴۰۵/۰۷/۰${'۱۲۳۴۵۶۷۸۹'[i]}</td><td>90</td><td>${closed ? '' : `<a target="_blank" href="http://webinar1.um.ac.ir/${id}/"><i class="fa">p</i></a>`}</td></tr>`).join('') + '</table>'
           // One more row that the first course's page adds later by itself.
           + (course.id === '101' ? `<script>document.addEventListener('DOMContentLoaded', () => setTimeout(() => document.querySelector('table').insertAdjacentHTML('beforeend',
             '<tr><td>4</td><td>webinar1</td><td>جلسهٔ دیرآمده</td><td></td><td>90</td><td><a href="https://webinar1.um.ac.ir/plate/">پخش</a></td></tr>'), 600))</script>` : ''));
@@ -421,7 +451,7 @@ async function startServer(dir) {
     res.writeHead(404); res.end('no');
   });
   await new Promise((r) => server.listen(0, '127.0.0.1', r));
-  return { port: server.address().port, requests, files, control, drop: () => server.closeAllConnections(), close: () => { server.closeAllConnections(); server.close(); } };
+  return { port: server.address().port, requests, plans, files, control, drop: () => server.closeAllConnections(), close: () => { server.closeAllConnections(); server.close(); } };
 }
 
 module.exports = { startServer, SESSIONS, COURSES, ACCOUNT };

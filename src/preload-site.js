@@ -40,26 +40,33 @@ function columns(row) {
   };
 }
 
-/** What a row of a «جلسات درس» page says about its session. title is also the name of the file. */
-function describeSession(link) {
-  const row = link.closest('tr');
-  const url = link.href;
-  if (!row) return { url, title: clean(link.ownerDocument.title).slice(0, 80) };
+/** What a row of a «جلسات درس» page says about its session. title is also the name of the file. el is one of listedSessions(). */
+function describeSession(el) {
+  const row = el.closest('tr');
+  const url = el.href || null;
+  if (!row) return { url, title: clean(el.ownerDocument.title).slice(0, 80) };
   const column = columns(row);
   const name = column(/^عنوان جلسه/);
   const date = column(/^تاریخ جلسه/);
   if (name || date) return { url, name: name || 'جلسه', date, minutes: column(/^مدت جلسه/), title: [name || 'جلسه', date].filter(Boolean).join(' - ').slice(0, 80) };
   // Another kind of table. A bare "play" word in the link says nothing about the session, so it is left out.
-  const label = clean(link.innerText);
+  const label = clean(el.innerText);
   const words = clean(row.innerText);
   const bare = /^(پخش|مشاهده|نمایش|ورود|لینک|play|view)$/i.test(label) ? clean(words.replace(label, '')) : words;
   return { url, title: (bare || words).slice(0, 80) };
 }
 const sessionLinks = (page) => [...page.querySelectorAll('a[href*="webinar"][href*=".um.ac.ir/"]')];
 
-/** A page of the portal, read with the sign-in of this page but without opening it. */
-async function readPage(address) {
-  const answer = await fetch(address, { signal: AbortSignal.timeout(30000) });
+/** The sessions of a page in their order: the link of each, or its row where the portal gives no link, as once a term is over. */
+function listedSessions(page) {
+  const links = sessionLinks(page);
+  const bare = [...page.querySelectorAll('tr')].filter((row) => !row.querySelector('th') && !links.some((link) => row.contains(link)) && columns(row)(/^عنوان جلسه/));
+  return [...links, ...bare].sort((x, y) => (x.compareDocumentPosition(y) & Node.DOCUMENT_POSITION_FOLLOWING ? -1 : 1));
+}
+
+/** A page of the portal, read with the sign-in of this page but without opening it. fields: what a button of it would send. */
+async function readPage(address, fields) {
+  const answer = await fetch(address, { signal: AbortSignal.timeout(30000), ...(fields && { method: 'POST', body: new URLSearchParams(fields) }) });
   if (!answer.ok) throw new Error('HTTP ' + answer.status);
   const bytes = await answer.arrayBuffer();
   const start = new TextDecoder('latin1').decode(bytes.slice(0, 2000));
@@ -67,44 +74,92 @@ async function readPage(address) {
   return new DOMParser().parseFromString(new TextDecoder(charset).decode(bytes), 'text/html');
 }
 
+const fieldOf = (page, name) => page.querySelector(`input[name="${name}"]`)?.value;
+
 /**
- * The courses are on the page «تائیدیه ترم», and each has a page of its recorded sessions. Both are only read.
+ * The courses of the latest term are on the page «تائیدیه ترم», and each has a page of its recorded sessions. Both are only read.
  * The «وبینار» buttons next to them open a live class, so nothing here goes near them.
  */
-async function readCourses() {
-  const send = (message) => ipcRenderer.send('site:courses', message);
-  try {
-    const page = await readPage('/educ/educfac/IssueAck.php');
-    const courses = new Map();
-    for (const link of page.querySelectorAll('.btn-view-records[data-courseid]')) {
-      const row = link.closest('tr');
-      const id = link.dataset.courseid;
-      if (courses.has(id)) continue;
-      const named = row && (columns(row)(/^(نام|عنوان)\s*(درس|دوره)/) || columns(row)(/درس/));
-      // No column with the name: the longest text of the row that is no button.
-      const longest = () => [...row?.cells || []].filter((cell) => !cell.querySelector('a, button, input'))
-        .map((cell) => clean(cell.innerText)).sort((x, y) => y.length - x.length)[0];
-      courses.set(id, { id, title: named || longest() || 'درس ' + id, sessions: null });
-    }
-    // No course can be right (between terms), but a page without any table is not the page we know.
-    if (!courses.size && !page.querySelector('table')) throw new Error('unknown page');
-    send({ courses: [...courses.values()], done: !courses.size });
+async function readLatest() {
+  const page = await readPage('/educ/educfac/IssueAck.php');
+  const courses = new Map();
+  for (const link of page.querySelectorAll('.btn-view-records[data-courseid]')) {
+    const row = link.closest('tr');
+    const id = link.dataset.courseid;
+    if (courses.has(id)) continue;
+    const named = row && (columns(row)(/^(نام|عنوان)\s*(درس|دوره)/) || columns(row)(/درس/));
+    // No column with the name: the longest text of the row that is no button.
+    const longest = () => [...row?.cells || []].filter((cell) => !cell.querySelector('a, button, input'))
+      .map((cell) => clean(cell.innerText)).sort((x, y) => y.length - x.length)[0];
+    courses.set(id, { id, title: named || longest() || 'درس ' + id });
+  }
+  // No course can be right (between terms), but a page without any table is not the page we know.
+  if (!courses.size && !page.querySelector('table')) throw new Error('unknown page');
+  return { term: { year: Number(fieldOf(page, 'EduYear')), part: Number(fieldOf(page, 'EduSemester')) }, courses: [...courses.values()] };
+}
 
-    const waiting = [...courses.keys()];
-    await Promise.all([1, 2, 3].map(async () => {
-      while (waiting.length) {
-        const id = waiting.shift();
-        try {
-          const records = await readPage('/educ/educfac/VClassRecords.php?id=' + encodeURIComponent(id));
-          send({ id, sessions: sessionLinks(records).map(describeSession) });
-        } catch { send({ id, failed: true }); }
-      }
-    }));
+/**
+ * The courses of an earlier term. «تائیدیه ترم» names them too, but only the weekly plan still says which number a course has.
+ * It is asked in the way of its own button «ترم قبل».
+ */
+async function readTerm({ year, part }) {
+  const page = await readPage('/educ/educfac/ShowStSchedule.php', { EduYear: year, semester: part, IsNextPrev: 'Yes' });
+  if (Number(fieldOf(page, 'EduYear')) !== year || Number(fieldOf(page, 'semester')) !== part) throw new Error('not this term');
+  const courses = new Map();
+  const seen = new Map(); // a cell can hold two classes: how much of its text belongs to the ones before
+  for (const el of page.querySelectorAll('[onclick*="ShowCourseSyllabus"]')) {
+    const id = /ShowCourseSyllabus\(\s*["']\d+["']\s*,\s*["'](\d+)["']/.exec(el.getAttribute('onclick'))?.[1];
+    const cell = el.closest('td');
+    if (!id || !cell) continue;
+    const range = page.createRange();
+    range.setStart(cell, 0);
+    range.setEndBefore(el);
+    const text = range.toString();
+    const about = clean(text.slice(seen.get(cell) || 0)); // name(units), teacher, (room)
+    seen.set(cell, text.length);
+    if (!courses.has(id)) courses.set(id, { id, title: clean(/^(.*?)\(\s*[\d.]+\s*\)\s*,/.exec(about)?.[1]) || 'درس ' + id });
+  }
+  return { term: { year, part }, courses: [...courses.values()] };
+}
+
+/** Looks for the terms before this one. The portal has no list of them: five without a course, more than a year, are the end. */
+async function readEarlier({ year, part }, send) {
+  for (let empty = 0, count = 0; empty < 5 && count < 36; count++) {
+    [year, part] = part > 1 ? [year, part - 1] : [year - 1, 3];
+    const found = await readTerm({ year, part });
+    empty = found.courses.length ? 0 : empty + 1;
+    if (!empty) send(found);
+  }
+}
+
+async function readSessions(courses, send) {
+  const waiting = courses.map((course) => course.id);
+  await Promise.all([1, 2, 3].map(async () => {
+    while (waiting.length) {
+      const id = waiting.shift();
+      try {
+        const records = await readPage('/educ/educfac/VClassRecords.php?id=' + encodeURIComponent(id));
+        send({ id, sessions: listedSessions(records).map(describeSession) });
+      } catch { send({ id, failed: true }); }
+    }
+  }));
+}
+
+/** what: "latest", "earlier" for the terms before the given one, or anything else for the given one. */
+async function read(_event, { what, year, part }) {
+  const send = (message) => ipcRenderer.send('site:courses', { what, ...message });
+  try {
+    if (what === 'earlier') await readEarlier({ year, part }, send);
+    else {
+      const found = what === 'latest' ? await readLatest() : await readTerm({ year, part });
+      send(found);
+      await readSessions(found.courses, send);
+    }
     send({ done: true });
   } catch { send({ failed: true, done: true }); }
 }
 
-if (window === window.top && location.origin === 'https://pooya.um.ac.ir') ipcRenderer.on('site:read-courses', readCourses);
+if (window === window.top && location.origin === 'https://pooya.um.ac.ir') ipcRenderer.on('site:read', read);
 
 const sessions = new WeakMap();
 let sentSessions = '';
@@ -124,7 +179,7 @@ function scanSessions(fresh) {
     btn.addEventListener('click', (e) => { e.preventDefault(); e.stopPropagation(); requestDownload(a.href, session.title, btn); });
     a.after(btn);
   }
-  const items = links.map((a) => sessions.get(a) || describeSession(a));
+  const items = listedSessions(document).map((el) => sessions.get(el) || describeSession(el));
   const key = JSON.stringify(items);
   if (!items.length || key === sentSessions) return;
   sentSessions = key;

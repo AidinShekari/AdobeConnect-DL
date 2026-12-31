@@ -23,6 +23,10 @@
 
 از نسخهٔ ۱.۵.۰ به بعد، برنامه نسخهٔ تازه را خودش پیدا می‌کند و تا وقتی نصب نشده، با هر بار باز شدن خبر می‌دهد. با یک کلیک دریافت و نصب می‌شود. نسخه‌های قدیمی‌تر را یک بار باید از همین صفحه به‌روز کنید. نسخهٔ ZIP ویندوز فقط خبر می‌دهد.
 
+### نیمسال‌های قبل
+
+برنامه آخرین نیمسال را نشان می‌دهد. نیمسال‌های قبل، چیپ‌های بالای فهرست‌اند. پرتال معمولاً برای نیمسالی که تمام شده لینک ضبط نمی‌گذارد: نام و تاریخ جلسه‌ها دیده می‌شود ولی دانلود نمی‌شوند. پس جلسه‌ها را تا نیمسال تمام نشده دانلود کنید.
+
 ### دانلود دوبارهٔ یک جلسه
 
 در منوی «⋯» هر جلسه، «حذف از این دستگاه» را بزنید. برای چند جلسه با هم، دکمهٔ انتخاب بالای فهرست را بزنید. فایل‌ها به سطل زباله می‌روند.
@@ -42,7 +46,7 @@ university's own form. The app then lists the courses and their recorded session
 - `npm install`, then `npm start` runs the app.
 - `npm run css` builds `src/shell/shell.css` from `styles/shell.css`. Run it after every change to that file, or to the class
   names in `src/shell/`. The built file is what the app uses; HeroUI and Tailwind are not part of the app.
-- `npm test` drives it against a local imitation of the site (needs `ffmpeg` and `openssl`). Five suites run at the same time;
+- `npm test` drives it against a local imitation of the site (needs `ffmpeg` and `openssl`). Six suites run at the same time;
   each can also be started alone, such as `node test/downloads.e2e.js`.
   To test a packaged copy: `node test/run.js "<path to the executable>"`.
 - `test/updates.e2e.js` replaces a copy of the packaged app for real if it gets an installer of a higher version in `E2E_NEXT`. Build one with
@@ -52,12 +56,18 @@ university's own form. The app then lists the courses and their recorded session
   `CHANGELOG.md`, which are shown to the users.
 - `.github/workflows/windows.yml` takes the Windows files of a release (also of a draft), scans them with Microsoft Defender,
   installs the app on a real Windows, runs `npm test` against it and lets it update itself. Start it with
-  `gh workflow run windows.yml -f tag=v1.5.0`.
+  `gh workflow run windows.yml -f tag=v1.6.0`.
 
 ## How the real site behaves (seen on 2026-12-29)
 
 - The courses of the term are on `IssueAck.php`, the sessions of a course on `VClassRecords.php?id=`. The app reads both in
   the hidden portal page. It never presses «وبینار», which would enter a live class.
+- `IssueAck.php` shows earlier terms too, but without the numbers of their courses. These are only in the weekly plan,
+  `ShowStSchedule.php`, asked by POST with `EduYear`, `semester` (3 is the summer) and `IsNextPrev=Yes`; without the last one it
+  answers with the current term. A course without a time in the plan is not found there. There is no list of terms: the app walks
+  back until five in a row are empty (seen on 2026-12-31).
+- The sessions of a finished term are still named, with date and length, but the cell of the link is empty. The app lists them as
+  "closed", without buttons.
 - Recording links are plain `http://webinarN.um.ac.ir/<id>/`, without a sign-in. Each recording server has Adobe Connect's own
   sign-in, and it answers strangers with its sign-in page and status 200.
 - For a file that does not exist the server also answers with a web page and status 200. So every file is checked for what it is.
