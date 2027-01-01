@@ -69,8 +69,10 @@ const entry = (ct, newValue) => `<Message time="0" type="data"><Method>${cdata('
 <Array><Object><code>${cdata('change')}</code><name>${cdata(ct)}</name><newValue>${newValue}</newValue><oldValue>${cdata('')}</oldValue></Object></Array></Message>`;
 const slidesOf = (ct, id) => entry(ct, tags({ ctID: ct, documentDescriptor: { contentH: 720, contentW: 1280, downloadUrl: '', playbackFileName: '', theType: 'producer-hybrid', theUrl: `/_a7/${id}/default/viewer.swf` }, shareType: 'document' }));
 const pdfOf = (ct, id, name) => entry(ct, tags({ ctID: ct, documentDescriptor: { contentH: 100, contentW: 100, downloadUrl: `/system/download?download-url=/_a7/${id}/source/&name=${name}`, playbackFileName: `/_a7/${id}/output/`, theType: 'pdf2swf', theUrl: `/_a7/${id}/output/` }, shareType: 'document' }));
-/** A film that was played as a file. What a real server writes here is not known: this is how it writes slides and PDFs. */
-const filmOf = (ct, name, url) => entry(ct, tags({ ctID: ct, documentDescriptor: { contentH: 720, contentW: 1280, downloadUrl: '', originatingSco: 1200211, playbackFileName: url, scoPath: '7/1200211-1/output/', theName: name, theType: 'mp4', theUrl: url }, shareType: 'document', whoStartedIt: 1 }));
+/** A film that was played as a file, as a real server writes it: a stream, and two folders that lead to the file. */
+const filmOf = (ct, name, id) => entry(ct, tags({ breakoutRoomID: 0, ctID: ct, documentDescriptor: { contentH: 480, contentOutputPath: '', contentW: 640, customData: '', downloadUrl: '', fileSize: 138969390,
+  originatingSco: 1200211, parameters: '', playbackFileName: '/common/players/flvplayer.swf', playbackFileNameHTMLClient: `/${id}html/`, registerContentUrl: `/${id}reg/`, scoID: 1200211, scoPath: `7/1200211-1/output/${name}`,
+  theName: name, theSuffix: 1, theType: 'mp4', theUrl: `mp4:7/1200211-1/output/${name}`, version: 8 }, phase: 'ready', shareType: 'document', whoStartedIt: 1 }));
 const boardOf = (ct) => entry(ct, `<Number>${cdata(ct)}</Number><String>${cdata('wb')}</String><Array><String>${cdata('Whiteboard')}</String></Array>`);
 const screenOf = (ct, stream) => entry(ct, tags({ ctID: ct, screenDescriptor: { pubUserID: 56, streamID: stream }, shareType: 'screen' }));
 
@@ -256,24 +258,28 @@ function buildFiles(dir) {
       [8, 'setPdfContentSo', change('memento', memento(2, 0, 2, 1))],
       [9, 'set_WB_So_2', change('0', pencil(0xffffff, 700, 500, 200, 0))],
     ]),
-    // Nothing but a film. The room names the file, but not where it is. Unknown events say what happened to it.
-    '/pfilm/output/indexstream.xml': indexXml({ streams: [], duration: 12, files: ['FtContent14', 'FtChat14'], contents: filmOf(31, FILM_NAME, '/_a7/777/output/')
+    // Nothing but a film, and among the events some that nobody knows.
+    '/pfilm/output/indexstream.xml': indexXml({ streams: [], duration: 12, files: ['FtContent14', 'FtChat14'], contents: filmOf(31, FILM_NAME, 'pfilm1')
       + `<Message time="3000" type="data"><Method>${cdata('playEvent')}</Method><String>${cdata('سلام استاد، شمارهٔ من 09120000000 است')}</String><Number>${cdata('4040001.0')}</Number><Object><name>${cdata('examplereza')}</name><theName>${cdata('example.reza')}</theName></Object></Message>` }),
     '/pfilm/output/FtContent14.flv': ftContent([
       [0, 'setContentSo', change('ctID', 31)],
+      [0.2, 'load', `mp4:7/1200211-1/output/${FILM_NAME}`],
+      [0.3, 'seek', [1.5, true]],
+      [0.6, 'somethingNobodyKnows', 31],
+      [0.9, 'seek', [1.5, false, 900]],
       [1, 'setMovieSo', [...change('isPlaying', true), ...change('headTime', 0), ...change('startedBy', PEOPLE[1]), ...change('userID', 4040001),
         ...change('4040002', { name: 'examplereza', by: 4040003, 'guest@example.com': true }), ...change('startsAt', 1234567), ...change('xyz', 2345678), ...change('big', 9120000001)]],
       [4.5, 'setMovieSo', [...change('isPlaying', false), ...change('headTime', 3.25), ...change('label', PEOPLE[9]), ...change('playState', 'paused')]],
       [5, 'set_WB_So_0', change('1', shape('text', 0, 10, 10, 90, 20, { text: 'نوشتهٔ تخته' }))],
     ]),
-    [`/_a7/777/output/${encodeURIComponent(FILM_NAME)}`]: film,
+    [`/pfilm1html/output/${encodeURIComponent(FILM_NAME)}`]: film,
     // A film in the middle of a class with slides and a microphone.
-    '/pboth/output/indexstream.xml': indexXml({ streams: [['cameraVoip_15_2', 0]], duration: 10, files: ['FtContent15'], contents: slidesOf(5, 111) + filmOf(32, 'part.mp4', '/_a7/778/output/part.mp4') }),
+    '/pboth/output/indexstream.xml': indexXml({ streams: [['cameraVoip_15_2', 0]], duration: 10, files: ['FtContent15'], contents: slidesOf(5, 111) + filmOf(32, 'part.mp4', 'pfilm2') }),
     '/pboth/output/cameraVoip_15_2.flv': early,
     '/pboth/output/FtContent15.flv': ftContent([[0, 'setContentSo', change('ctID', 5)], [0, 'setPptLoaderSo', page(0)], [3, 'setContentSo', change('ctID', 32)], [7, 'setContentSo', change('ctID', 5)], [7, 'setPptLoaderSo', page(1)]]),
-    '/_a7/778/output/part.mp4': film,
+    '/pfilm2reg/': film,
     // A film that is nowhere: the server answers every address with a web page.
-    '/pgone/output/indexstream.xml': indexXml({ streams: [], duration: 2520, files: ['FtContent16'], contents: filmOf(33, FILM_NAME, '/_a7/779/output/') }),
+    '/pgone/output/indexstream.xml': indexXml({ streams: [], duration: 2520, files: ['FtContent16'], contents: filmOf(33, FILM_NAME, 'pfilm3') }),
     '/pgone/output/FtContent16.flv': ftContent([[0, 'setContentSo', change('ctID', 33)]]),
     '/333/source/sizes.pdf': pdfOfPages([[720, 540, [255, 0, 0]], [595, 842, [0, 128, 0]], [960, 540, [0, 0, 255]]]),
     '/222/source/slides.pdf': pdf,
@@ -349,7 +355,8 @@ async function startServer(dir) {
   // release: the newest version of the app on GitHub, { latest, files: { name: Buffer } }. cut: bytes after which its download breaks once.
   // password: what the servers accept now. captcha: the portal's form asks for one from the start.
   // films: is there a fourth course, with films?
-  const control = { films: false, down: false, captcha: false, noCourses: false, noPlan: false, betweenTerms: false, hidden: '', range: true, speed: 0, step: 100, late: 0, release: null, cut: 0, password: ACCOUNT.password, serverPassword: ACCOUNT.password };
+  // open: recordings can be read without a sign-in, but not the films in them. locked: nobody gets the films.
+  const control = { films: false, open: false, locked: false, down: false, captcha: false, noCourses: false, noPlan: false, betweenTerms: false, hidden: '', range: true, speed: 0, step: 100, late: 0, release: null, cut: 0, password: ACCOUNT.password, serverPassword: ACCOUNT.password };
   execFileSync('openssl', ['req', '-x509', '-newkey', 'rsa:2048', '-nodes', '-days', '2', '-subj', '/CN=um.ac.ir',
     '-keyout', path.join(dir, 'key.pem'), '-out', path.join(dir, 'cert.pem')], { stdio: 'ignore' });
   const files = buildFiles(dir);
@@ -447,8 +454,15 @@ async function startServer(dir) {
         });
         return;
       }
-      if (!signedIn && !pathname.startsWith('/redirect')) return setTimeout(() => html(connectLogin(pathname)), pathname.endsWith('.xml') ? control.late : 0);
-      if (/^\/p\w+\/$/.test(pathname)) return html('<title>ضبط کلاس</title><h1>recording</h1><video id="v"></video>');
+      const filmFolder = /^\/pfilm\d/.test(pathname);
+      if (filmFolder && control.locked) return html(connectLogin(pathname));
+      if (!signedIn && !(control.open && !filmFolder) && !pathname.startsWith('/redirect')) return setTimeout(() => html(connectLogin(pathname)), pathname.endsWith('.xml') ? control.late : 0);
+      if (/^\/pfilm1html\/$/.test(pathname)) return go(`/pfilm1html/output/${encodeURIComponent(FILM_NAME)}`);
+      if (filmFolder && files[pathname] && req.headers['sec-fetch-dest'] === 'document') { // a window gets it as a download, which takes its time
+        res.writeHead(200, { 'content-type': 'video/mp4', 'content-disposition': 'attachment', 'content-length': 50_000_000, 'last-modified': 'Thu, 17 Dec 2026 08:00:00 GMT' });
+        return res.write(files[pathname]);
+      }
+      if (/^\/p\w+\/$/.test(pathname) && !files[pathname]) return html('<title>ضبط کلاس</title><h1>recording</h1><video id="v"></video>');
       if (pathname === '/redirect-out') { res.writeHead(302, { location: 'https://evil.example.com/steal' }); return res.end(); }
       if (pathname === '/redirect-in') { res.writeHead(302, { location: '/pswf/output/indexstream.xml' }); return res.end(); }
       if (pathname.startsWith('/pslow/')) return; // never answers

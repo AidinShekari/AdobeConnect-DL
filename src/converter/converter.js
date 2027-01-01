@@ -7,6 +7,7 @@ const recordingUrl = params.get('url');
 const title = params.get('title') || 'session';
 const kind = params.get('kind');
 const soundOnly = kind === 'sound';
+const entered = params.has('entered'); // the sign-in this class asked for has just been done
 const asset = (name) => new URL(name, location.href).href;
 const wait = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 const log = (message) => window.converterApp.log(message);
@@ -197,19 +198,19 @@ async function download(url, file = null) {
   }
 }
 
-/** The beginning of a file, without the rest of it: { status, type, size, bytes }. */
+/** The beginning of a file, without the rest of it: { status, type, size, bytes }, at most 2000 bytes. */
 async function startOf(url) {
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), 20000);
   try {
-    const res = await fetch(remote(url), { signal: controller.signal });
+    const res = await fetch(remote(url), { signal: controller.signal, headers: { range: 'bytes=0-1999' } });
     const chunks = [];
-    for (const reader = res.body?.getReader(); reader && sum(chunks.map((chunk) => chunk.length)) < 16;) {
+    for (const reader = res.body?.getReader(); reader && sum(chunks.map((chunk) => chunk.length)) < 2000;) {
       const { done, value } = await reader.read();
       if (done) break;
       chunks.push(value);
     }
-    return { status: res.status, type: res.headers.get('content-type'), size: Number(res.headers.get('x-size')) || 0, bytes: join(chunks).slice(0, 16) };
+    return { status: res.status, type: res.headers.get('content-type'), size: Number(res.headers.get('x-whole') || res.headers.get('x-size')) || 0, bytes: join(chunks).slice(0, 2000) };
   } finally {
     clearTimeout(timer);
     controller.abort();
@@ -928,39 +929,54 @@ async function slidesFile(deck) {
 
 // ---- films the teacher played as a file ------------------------------------------------------------
 
-// Written without a real class at hand: where the server keeps such a file is a guess from slides and PDFs, and when it was
-// played, paused or moved on is not known yet. So every address is looked at first, and the film is saved as it is.
+// The film is saved as it is. When it was played is in the events "load" and "seek" (see the README), but the one real class
+// at hand played it from beginning to end, so a pause or a jump could not be checked.
 
 /** The films among these contents, each once. */
 const filmsAmong = (contents) => [...new Map(contents.filter((content) => content?.film).map((content) => [content.film.join(), content])).values()];
 
-/** The film as an MP4 file, or null if none of its addresses has one. */
-async function getFilm({ name, film }, base) {
-  for (const address of film) {
-    const url = new URL(address, base);
-    const start = await startOf(url).catch(() => null);
-    if (!isMp4(start?.bytes)) {
-      log(`فیلم در این نشانی نبود (کد ${start?.status ?? 'ندارد'}، ${start?.type ?? 'بی‌پاسخ'}): ${url.pathname}`);
-      continue;
+/**
+ * Finds the address of each film that really has it. A recording can be open to everyone while its films are not: then
+ * this gives the page that asks for the sign-in, and otherwise null.
+ */
+async function locateFilms(films, base) {
+  let door = null;
+  await parallel(films, 2, async (one) => {
+    one.file = null;
+    let asked = null;
+    for (const address of one.film) {
+      const url = new URL(address, base);
+      const start = await startOf(url).catch(() => null);
+      if (isMp4(start?.bytes)) { one.file = { url, size: start.size }; return; }
+      const login = isLoginPage(start?.bytes);
+      if (login) asked ||= one.film.find((folder) => /^\/\w+\/$/.test(folder)) || address; // a page, not the film itself: it is opened in a window
+      log(`فیلم در این نشانی نبود (${login ? 'صفحهٔ ورود' : `کد ${start?.status ?? 'ندارد'}، ${start?.type ?? 'بی‌پاسخ'}`}): ${url.pathname}`);
     }
-    const file = { got: 0, size: start.size };
-    incoming.set(address, file);
-    const { data } = await download(url, file);
-    if (isMp4(data)) return { name, data, length: mp4Length(data) };
-    incoming.delete(address);
-  }
+    door ||= asked;
+  });
+  return entered ? null : door && new URL(door, base).href;
+}
+
+/** The film as an MP4 file, or null. */
+async function getFilm({ name, file }) {
+  if (!file) return null;
+  const progress = { got: 0, size: file.size };
+  incoming.set(file.url.href, progress);
+  const { data } = await download(file.url, progress);
+  if (isMp4(data)) return { name, data, length: mp4Length(data) };
+  incoming.delete(file.url.href);
   return null;
 }
 
 const quoted = (name) => (name ? `«\u2068${name}\u2069»` : 'یک فیلم'); // the marks keep a Latin name in one piece
 
 /** A class that is nothing but films: the teacher spoke in them, so they are the class. */
-async function saveFilms(films, base) {
+async function saveFilms(films) {
   stage = 'download';
   const got = [];
   for (const film of films) {
     await running;
-    got.push(await getFilm(film, base));
+    got.push(await getFilm(film));
   }
   const files = got.filter(Boolean);
   const lost = films.find((_film, i) => !got[i]);
@@ -1085,7 +1101,7 @@ async function openRecording() {
     index = await readIndex();
   }
   if (index.refused) {
-    window.converterApp.signIn();
+    window.converterApp.signIn({ door: recordingUrl });
     return null;
   }
   if (index.status !== 200) throw new Error('فهرست جلسه دریافت نشد (کد ' + index.status + ')');
@@ -1100,7 +1116,9 @@ async function convert() {
     const { contentChanges } = await loadEvents(base, ftNames);
     const shown = filmsAmong(contentChanges.map(({ ctID }) => contents[ctID]));
     const films = shown.length ? shown : filmsAmong(Object.values(contents)); // the events may name none of them
-    if (films.length) return saveFilms(films, base);
+    const door = await locateFilms(films, base);
+    if (door) return window.converterApp.signIn({ door });
+    if (films.length) return saveFilms(films);
     throw new Error('در این جلسه صدا یا تصویری پیدا نشد. اگر هنگام پخش آنلاین چیزی می‌بینید، گزارش جلسه را برای سازنده بفرستید.');
   }
   log('مدت جلسه: ' + Math.round(duration / 60) + ' دقیقه');
@@ -1146,7 +1164,9 @@ async function convert() {
   const { files, fileOf } = listDocuments(index, events);
   // Beside the class itself, a film that cannot be had is not worth losing the class.
   const films = filmsAmong(events.contentChanges.map(({ ctID }) => contents[ctID]));
-  const filmsReady = parallel(films, 1, (film) => getFilm(film, base).catch(() => null));
+  const door = await locateFilms(films, base);
+  if (door) return window.converterApp.signIn({ door, optional: true });
+  const filmsReady = parallel(films, 1, (film) => getFilm(film).catch(() => null));
   const [screens, loaded] = await Promise.all([
     downloadStreams(base, shares, streamMap, 'تصویر', (types) => types.hasVideo)
       .then((parts) => parts.sort((a, b) => a.start - b.start).map((screen) => ({ ...withEnd(false)(screen), tags: flvVideoTags(screen.data) })))

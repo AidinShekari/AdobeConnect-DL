@@ -46,6 +46,9 @@ function modeFor(raw) {
 /** Did the recording server answer with its sign-in page (or refuse) where a recording's index was expected? */
 const asksForSignIn = (status, body) => status === 401 || status === 403 || /<html[\s>]/i.test(body.slice(0, 2000));
 
+/** The sign-in page of a recording server, where other pages are possible too. */
+const isSignInPage = (body) => /<title>[^<]*\blogin\s*</i.test(body.slice(0, 2000));
+
 /**
  * Whose sign-in page may get the user's password: the portal's ("portal") or a recording server's ("server").
  * Exact names only: a page elsewhere under um.ac.ir has nothing to do with it.
@@ -71,4 +74,4 @@ function uniqueFiles(folder, name, endings, taken) {
   }
 }
 
-module.exports = { isPortalUrl, isPortalPage, mayNavigate, modeFor, asksForSignIn, signInPlace, fileName, uniqueFiles };
+module.exports = { isPortalUrl, isPortalPage, mayNavigate, modeFor, asksForSignIn, isSignInPage, signInPlace, fileName, uniqueFiles };

@@ -115,8 +115,9 @@ class Downloads {
 
   folder(course) { return course ? path.join(app.getPath('downloads'), fileName(course)) : app.getPath('downloads'); }
 
-  enqueue(job) {
-    Object.assign(job, { state: 'queued', message: '', warnings: [], progress: null, timeline: null, files: [], size: 0, log: [], signIn: false });
+  /** entered: the recording server knows the user since a moment ago. What it still refuses is not asked for again. */
+  enqueue(job, entered = false) {
+    Object.assign(job, { entered, door: job.url, optional: false, state: 'queued', message: '', warnings: [], progress: null, timeline: null, files: [], size: 0, log: [], signIn: false });
     this.pump();
   }
 
@@ -162,7 +163,7 @@ class Downloads {
     webContents.on('will-navigate', (event) => event.preventDefault());
     webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
     webContents.on('render-process-gone', () => this.fail(job, 'تبدیل متوقف شد؛ احتمالاً حافظهٔ دستگاه کافی نبود'));
-    job.worker.loadURL('app://converter/converter.html?' + new URLSearchParams({ url: job.url, title: job.title, kind: job.kind }));
+    job.worker.loadURL('app://converter/converter.html?' + new URLSearchParams({ url: job.url, title: job.title, kind: job.kind, ...(job.entered ? { entered: '1' } : {}) }));
   }
 
   stop(job) {
@@ -187,6 +188,7 @@ class Downloads {
   /** The automatic sign-in has ended without success: from here on the user decides. */
   askForSignIn(host) {
     for (const job of this.waitingFor(host)) {
+      if (job.optional) { this.enqueue(job, true); continue; }
       Object.assign(job, { state: 'failed', message: `سرور ضبط (${host}) ورود جداگانه می‌خواهد، با همان نام کاربری و رمز پرتال. وارد آن شوید تا ${job.kind === 'report' ? 'گزارش خودش ساخته شود' : 'دانلود خودش ادامه پیدا کند'}.` });
     }
     this.onChange();
@@ -224,7 +226,7 @@ class Downloads {
     this.keepAwake();
   }
 
-  retry(id) {
+  retry(id, entered = false) {
     const job = this.find(id);
     if (!job || (ACTIVE.has(job.state) && job.state !== 'signing-in')) return;
     if (job.state === 'failed' && job.worker) { // converted, but the file could not be written
@@ -232,7 +234,7 @@ class Downloads {
       job.worker.webContents.send('converter:save-again');
       this.onChange();
     } else {
-      this.enqueue(job);
+      this.enqueue(job, entered);
     }
   }
 
@@ -245,10 +247,13 @@ class Downloads {
     else if (type === 'failed') this.fail(job, String(value));
     else if (type === 'sign-in') {
       const { host } = new URL(job.url);
+      // The page that asked: usually the recording itself, otherwise something in it. Never one of another server.
+      job.door = String(value?.door).startsWith(`https://${host}/`) ? value.door : job.url;
+      job.optional = value?.optional === true; // it can be done without, if there is no sign-in
       job.log.push(`سرور ضبط (${host}) ورود جداگانه خواست`);
       Object.assign(job, { state: 'signing-in', signIn: true, message: `ورود به سرور ضبط (${host})` });
       this.stop(job);
-      if (!this.signIn(job.url)) this.askForSignIn(host);
+      if (!this.signIn(job.door)) this.askForSignIn(host);
       this.pump();
     }
     else if (type === 'files') job.saving = { endings: value.map(String), items: [], targets: null, left: value.length };

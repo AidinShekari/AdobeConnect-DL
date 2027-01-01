@@ -13,10 +13,10 @@ const PERSON = /user|owner|who|principal|changedBy|publisher|pub|pID|sco|account
 /** Numbers under these names are times and sizes, and are needed to the last digit. */
 const MEASURE = /time|pos|dur|head|seek|offset|stamp|size|length|width|height|^[xywht]$|^content[HW]$|start|end/i;
 const DOCUMENT = /\.(pdf|pp[st]x?|docx?|xlsx?|jpe?g|png|gif|bmp|svg|swf|zip|html?|txt|mp4|m4v|mov|avi|wmv|mkv|flv|f4v|webm|mp3|m4a|wav)$/i;
-const EVENT = /^(set\w*So\w*|\w*(Added|Removed|Ready|Changed|Message)|on[A-Z]\w*|handle\w+|play\w*|__\w+__|\[\w+\]|wb|document|screen)$/;
+const EVENT = /^(\w+So|set\w*So\w*|\w*(Added|Removed|Ready|Changed|Message)|on[A-Z]\w*|handle\w+|play\w*|__\w+__|\[\w+\]|wb|document|screen)$/;
 /** The name of a field: a word of a program, or a short number. */
 const FIELD = /^([A-Za-z_#][\w#]{0,40}|\d{1,4})$/;
-const WORD = /^(true|false|none|null|undefined|NaN|idle|ready|ended|open|(play|paus|stopp?|seek|buffer|start|load|clos)(e|s|ed|ing)?)$/i;
+const WORD = /^(true|false|on|off|none|null|undefined|NaN|idle|ready|ended|open|(play|paus|stopp?|seek|buffer|start|load|clos)(e|s|ed|ing)?)$/i;
 const LIMIT = 2_000_000; // characters
 const KNOWN = new Set(['setContentSo', 'setWBSo', 'setPdfContentSo', 'setPptLoaderSo', 'setPointerSo', 'setControlsSo', 'setCamSo', 'setMainVideoFeedSo', 'recordingScoReady', '__start__', '__stop__']);
 const COUNTED = /^(set_WB_So_\d+|handleRecordingCursorDataMessage)$/; // pen strokes and the pointer: only how many there are
@@ -25,7 +25,7 @@ const COUNTED = /^(set_WB_So_\d+|handleRecordingCursorDataMessage)$/; // pen str
 function plainAddress(text) {
   const [path, query = ''] = String(text).replace(/^https?:\/\/[^/]*/i, '').split('?');
   const kept = query.split('&').filter((part) => /^(download-url|name)=/.test(part)).join('&');
-  return path + (kept ? '?' + kept : '');
+  return path.replace(/\d{5,}(?=[^/]*\/)/g, '…') + (kept ? '?' + kept : ''); // the number of a folder on the server is no help
 }
 
 /** A long number may be a student's or a phone's. As a time it is still of use when it is rounded. */
@@ -38,7 +38,8 @@ function plainNumber(key, value) {
 function plainText(key, text) {
   if (!text) return '';
   const hidden = `(متن، ${text.length} نویسه)`;
-  if (ADDRESS.test(key) || /^(https?:\/\/[^/]+)?\/_a7\//i.test(text)) return plainAddress(text);
+  if (key === 'memento' && !/^-?\d+$/.test(text)) return text.match(/\b[A-Za-z]{1,12}-(-?[\d.]+)/g)?.join(' ') || hidden; // where a PDF is scrolled to
+  if (ADDRESS.test(key) || /^(mp[34]|flv):|^(https?:\/\/[^/]+)?\/_a7\//i.test(text)) return plainAddress(text);
   if (key === 'theName') return DOCUMENT.test(text) || /^Whiteboard( \d+)?$/i.test(text) ? text : hidden; // the name of a file, not of a person's screen
   if (PERSON.test(key)) return hidden;
   if (PLAIN.has(key) && /^[\w./:,+-]{1,80}$/.test(text)) return text;
@@ -99,7 +100,8 @@ function plainEvents(data) {
     let values;
     try { values = amfValues(message); } catch (e) { counts['(خوانده نشد: ' + e.message + ')'] = (counts['(خوانده نشد: ' + e.message + ')'] || 0) + 1; continue; }
     const at = [2, 1, 0].find((i) => typeof values[i] === 'string') ?? 0; // usually "playEvent", { time, … }, the name, the changes
-    const name = plainText('String', String(values[at]));
+    // The name of an event is a word of the program, so a new one can be written out.
+    const name = values[0] === 'playEvent' && at === 2 && FIELD.test(values[2]) ? values[2] : plainText('String', String(values[at]));
     const about = values[1];
     const rest = values.slice(at + 1);
     counts[name] = (counts[name] || 0) + 1;
@@ -117,7 +119,7 @@ const firstBytes = (bytes) => [...bytes].map((byte) => byte.toString(16).padStar
 
 async function writeReport() {
   const index = await openRecording();
-  if (!index) return;
+  if (!index) return undefined;
   const { base, xml, contents, streamMap, streamEnds, duration, ftNames } = index;
   const facts = await window.converterApp.facts();
   stage = 'build';
@@ -128,10 +130,12 @@ async function writeReport() {
   });
   // Films first: nobody knows yet where they are. Only the beginning of a file is asked for.
   const documents = Object.values(contents).filter(({ paths }) => paths).sort((a, b) => Boolean(b.film) - Boolean(a.film));
-  const addresses = [...new Set(documents.flatMap(({ film, paths }) => film || paths))].slice(0, 40);
+  const addresses = [...new Set(documents.flatMap(({ film, pdfUrl, paths }) => film || (pdfUrl ? downloadAddresses(pdfUrl) : paths)))].slice(0, 40);
+  const door = await locateFilms(filmsAmong(documents), base); // without a sign-in the answers below would say nothing
+  if (door) return window.converterApp.signIn({ door, optional: true });
   const answers = await parallel(addresses, 4, async (address) => {
     const answer = await startOf(new URL(address, base)).catch((e) => ({ error: e.message }));
-    return `${plainAddress(address)}\n    ${answer.error || `کد ${answer.status}، ${answer.type}، ${answer.size} بایت، ${firstBytes(answer.bytes)}`}`;
+    return `${plainAddress(address)}\n    ${answer.error || `کد ${answer.status}، ${answer.type}، ${answer.size} بایت، ${firstBytes(answer.bytes.slice(0, 16))}${isLoginPage(answer.bytes) ? '، صفحهٔ ورود' : ''}`}`;
   });
 
   const parts = [
@@ -151,6 +155,6 @@ async function writeReport() {
 `;
   let text = head + parts.map(([name, lines]) => `\n== ${name} ==\n${lines.join('\n') || '-'}\n`).join('');
   if (text.length > LIMIT) text = text.slice(0, LIMIT) + '\n(بقیه جا نشد)\n';
-  saveFiles([{ ending: ' - گزارش.txt', data: new TextEncoder().encode('\ufeff' + text), type: 'text/plain' }]);
+  return saveFiles([{ ending: ' - گزارش.txt', data: new TextEncoder().encode('\ufeff' + text), type: 'text/plain' }]);
 }
 const clockOf = (seconds) => new Date(Math.round(seconds || 0) * 1000).toISOString().slice(11, 19);

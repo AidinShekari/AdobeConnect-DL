@@ -262,16 +262,24 @@ function downloadAddresses(url) {
   return [...new Set([folder && '/' + folder + '/source/' + name + '?download=true', direct, url].filter(Boolean))];
 }
 
-/** Where a film may be: the addresses that name a file, then its name in the folders where the server keeps slides and PDFs. */
+/**
+ * Where a film may be. The room gives the address of a stream ("mp4:7/913463-1/output/NAME") and two folders, such as
+ * "/pp4flcdiykvt/": one holds a page with a player, the other answers with the film. The file is in "output" of both.
+ */
 function filmAddresses(name, paths) {
-  const named = paths.flatMap(downloadAddresses).filter((url) => FILM.test(url));
-  const folders = new Set(paths.flatMap((path) => /\/_a7\/([^/&]+)\//.exec(path)?.[1] || []));
-  const file = encodeURIComponent(name);
-  const guessed = FILM.test(name) ? [...folders].flatMap((folder) => [`/_a7/${folder}/output/${file}`, `/_a7/${folder}/source/${file}`, `/${folder}/source/${file}?download=true`, `/${folder}/output/${file}?download=true`]) : [];
-  return [...new Set([...named, ...guessed])];
+  const streams = paths.filter((path) => /^\w+:(?!\/\/)/.test(path));
+  const names = [...streams.map((path) => path.split('/').at(-1)), name].filter((text) => FILM.test(text));
+  const named = paths.filter((path) => !streams.includes(path)).flatMap(downloadAddresses).filter((url) => FILM.test(url));
+  const folders = paths.flatMap((path) => /^\/(?:_a7\/)?(\w+)\/(?:$|output|source|default)/.exec(path)?.[1] || []);
+  const inFolder = (folder) => [...new Set(names)].map(encodeURIComponent)
+    .flatMap((file) => [`/${folder}/output/${file}`, `/_a7/${folder}/output/${file}`, `/${folder}/source/${file}?download=true`]);
+  return [...new Set([...named, ...folders.flatMap(inFolder), ...folders.map((folder) => `/${folder}/`)])];
 }
 
 const isMp4 = (bytes) => Boolean(bytes) && bytes.length > 11 && String.fromCharCode(...bytes.subarray(4, 8)) === 'ftyp';
+
+/** The server answers a stranger with its sign-in page, not with an error. */
+const isLoginPage = (bytes) => Boolean(bytes) && /<title>[^<]*\blogin\s*</i.test(new TextDecoder().decode(bytes));
 
 /** How many seconds an MP4 file is long, or 0. It is in the box "mvhd" of the box "moov". */
 function mp4Length(bytes) {
@@ -319,7 +327,7 @@ function parseContents(xml) {
     const folder = [...texts('playbackFileName'), ...texts('theUrl')].map((path) => /^\/_a7\/([^/]+)\//.exec(path)?.[1]).find(Boolean);
     const files = [...texts('downloadUrl'), ...texts('theUrl')];
     const name = texts('theName')[0] || '';
-    const paths = [...new Set([...files, ...texts('playbackFileName'), ...texts('playbackFileNameHTMLClient')])];
+    const paths = [...new Set([...files, ...texts('playbackFileName'), ...texts('playbackFileNameHTMLClient'), ...texts('registerContentUrl')])];
     const film = [name, ...paths].some((text) => FILM.test(text)) || /^(mp[34]|flv|video|audio)/i.test(texts('theType')[0] || '');
     const other = /\.(pptx?|docx?|swf|mp[34]|flv|jpe?g|png|gif|zip)\b/i; // never a PDF, and possibly very large
     contents[ctID] = {

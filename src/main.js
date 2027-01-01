@@ -6,7 +6,7 @@ const path = require('node:path');
 const { Readable } = require('node:stream');
 const { Account } = require('./account');
 const { Downloads } = require('./downloads');
-const { fileName, isPortalUrl, isPortalPage, mayNavigate, modeFor, asksForSignIn, signInPlace } = require('./rules');
+const { fileName, isPortalUrl, isPortalPage, mayNavigate, modeFor, asksForSignIn, isSignInPage, signInPlace } = require('./rules');
 const { stylesFor } = require('./site-style');
 const { Updates } = require('./updates');
 
@@ -103,8 +103,9 @@ function fetchRemote(target, { signal, method = 'GET', range = '' } = {}) {
       credentials: 'include',
       useSessionCookies: true,
       redirect: 'manual',
+      cache: 'no-store', // otherwise it waits up to 20 s for another request of the same file, and large files are written twice
     });
-    if (/^bytes=\d+-$/.test(range)) request.setHeader('Range', range);
+    if (/^bytes=\d+-\d*$/.test(range)) request.setHeader('Range', range);
     let refused = false;
 
     request.on('redirect', (_status, _method, nextUrl) => {
@@ -117,10 +118,12 @@ function fetchRemote(target, { signal, method = 'GET', range = '' } = {}) {
       }
     });
     request.on('response', (incoming) => {
+      // A page that lets go of the answer does not reach the signal. The connection would stay open, and a server gets only six.
+      incoming.once('close', () => request.abort());
       const type = incoming.headers['content-type'];
       const encoded = incoming.headers['content-encoding'];
       const size = incoming.headers['content-length'];
-      const part = /^bytes (\d+)-/.exec(String(incoming.headers['content-range'] || ''));
+      const [, from, whole] = /^bytes (\d+)-\d*\/(\d*)/.exec(String(incoming.headers['content-range'] || '')) || [];
       const noBody = method === 'HEAD' || [204, 205, 304].includes(incoming.statusCode);
       resolve(new Response(noBody ? null : Readable.toWeb(incoming), {
         status: incoming.statusCode,
@@ -128,7 +131,8 @@ function fetchRemote(target, { signal, method = 'GET', range = '' } = {}) {
           'content-type': String(type || 'application/octet-stream'),
           // For the progress bar. The length of a compressed answer says nothing about what arrives here.
           ...(size && !encoded ? { 'x-size': String(size) } : {}),
-          ...(part ? { 'x-from': part[1] } : {}), // where the rest of a file begins, see download() in converter.js
+          ...(from ? { 'x-from': from } : {}), // where the rest of a file begins, see download() in converter.js
+          ...(whole ? { 'x-whole': whole } : {}), // the size of the file this is a part of
         },
       }));
     });
@@ -258,6 +262,7 @@ function signInToServer(url, silent = false) {
   const win = new BrowserWindow({ show: !silent, width: 440, height: 520, minWidth: 360, autoHideMenuBar: true, backgroundColor: background(), title: `ورود به سرور ضبط - ${host}`, webPreferences: sitePreferences() });
   const timer = setTimeout(() => win.show(), 30000);
   signInWindows.set(host, win);
+  win.webContents.setAudioMuted(true); // behind the sign-in there may be a film
   win.on('closed', () => {
     clearTimeout(timer);
     signInWindows.delete(host);
@@ -269,6 +274,16 @@ function signInToServer(url, silent = false) {
   });
   guardSite(win.webContents);
   win.loadURL(url).catch(() => {});
+}
+
+/** Behind the sign-in there can be a file, such as a film. The window gets no other page then, and the file is not wanted there. */
+function fileBehindSignIn(event, item, contents) {
+  const { host } = new URL(item.getURL());
+  if (!contents || signInWindows.get(host)?.webContents !== contents) return;
+  event.preventDefault();
+  account.accept(host, contents.id);
+  serverOpened.add(contents.id);
+  continueWaiting(item.getURL());
 }
 
 function signInByItself(url) {
@@ -294,13 +309,24 @@ async function continueWaiting(address) {
 }
 async function wakeWaiting(host) {
   for (const job of downloads.waitingFor(host)) {
-    const { origin, pathname } = new URL(job.url);
-    const answer = await fetchRemote(origin + pathname.replace(/\/?$/, '/') + 'output/indexstream.xml');
-    if (asksForSignIn(answer.status, await answer.text())) return;
-    downloads.retry(job.id);
+    if (await isRefused(job)) return;
+    downloads.retry(job.id, true);
   }
   const win = signInWindows.get(host);
   if (win && serverOpened.has(win.webContents.id)) win.close();
+}
+/** Does the server still want a sign-in for what this download asked for? */
+async function isRefused({ url, door }) {
+  if (door === url) {
+    const { origin, pathname } = new URL(url);
+    const answer = await fetchRemote(origin + pathname.replace(/\/?$/, '/') + 'output/indexstream.xml');
+    return asksForSignIn(answer.status, await answer.text());
+  }
+  const rest = new AbortController(); // the door can also be the film itself
+  const answer = await fetchRemote(door, { signal: rest.signal });
+  const refused = /html/i.test(answer.headers.get('content-type')) && isSignInPage(await answer.text());
+  rest.abort();
+  return refused;
 }
 const serverOpened = new Set(); // windows in which a recording server has shown something else than its sign-in
 
@@ -566,7 +592,7 @@ function createMainWindow() {
         case 'resume': downloads.resume(value); break;
         case 'cancel': downloads.cancel(value); break;
         case 'retry': downloads.retry(value); break;
-        case 'server-sign-in': if (downloads.find(value)?.signIn) signInToServer(downloads.find(value).url); break;
+        case 'server-sign-in': if (downloads.find(value)?.signIn) signInToServer(downloads.find(value).door); break;
         // Saved files, by the address of their session: the page never names a file itself.
         case 'open-file':
         case 'show': {
@@ -843,8 +869,9 @@ if (!app.requestSingleInstanceLock()) {
     session.defaultSession.protocol.handle('app', handleAppRequest);
     session.defaultSession.on('will-download', (_event, item, contents) => downloads.save(item, contents));
     session.defaultSession.setPermissionRequestHandler((_contents, _permission, allow) => allow(false));
-    session.fromPartition(PORTAL_PARTITION)
-      .setPermissionRequestHandler((_contents, permission, allow) => allow(permission === 'fullscreen'));
+    const portal = session.fromPartition(PORTAL_PARTITION);
+    portal.setPermissionRequestHandler((_contents, permission, allow) => allow(permission === 'fullscreen'));
+    portal.on('will-download', fileBehindSignIn);
     Menu.setApplicationMenu(buildMenu());
     nativeTheme.on('updated', () => main?.win.setBackgroundColor(background()));
     updates.start();

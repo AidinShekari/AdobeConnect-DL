@@ -52,7 +52,7 @@ university's own form. The app then lists the courses and their recorded session
 - `npm install`, then `npm start` runs the app.
 - `npm run css` builds `src/shell/shell.css` from `styles/shell.css`. Run it after every change to that file, or to the class
   names in `src/shell/`. The built file is what the app uses; HeroUI and Tailwind are not part of the app.
-- `npm test` drives it against a local imitation of the site (needs `ffmpeg` and `openssl`). Seven suites run at the same time;
+- `npm test` drives it against a local imitation of the site (needs `ffmpeg` and `openssl`). Eight suites run at the same time;
   each can also be started alone, such as `node test/downloads.e2e.js`.
   To test a packaged copy: `node test/run.js "<path to the executable>"`.
 - `test/updates.e2e.js` replaces a copy of the packaged app for real if it gets an installer of a higher version in `E2E_NEXT`. Build one with
@@ -107,9 +107,19 @@ system offers no encryption it stays in memory. It is typed in two places only: 
 
 ## Films
 
-- A film that was played as a file is known by the ending of its name. `filmAddresses` guesses where it is from slides and PDFs,
-  `getFilm` looks at the first bytes of every address and takes only an MP4. **No real class with a film was at hand**: the
-  addresses and the events of a film are not confirmed. The first report of such a class will tell.
+- A film that was played as a file is known by the ending of its name. The index names a stream (`theUrl`:
+  `mp4:7/913463-1/output/NAME`) and two folders (`playbackFileNameHTMLClient` and `registerContentUrl`, such as `/pp4flcdiykvt/`).
+  The file is at `/pp4flcdiykvt/output/NAME`. Seen in one real class on 2027-01-01. `filmAddresses` lists the addresses, `locateFilms`
+  looks at the first bytes of each and takes only an MP4.
+- A recording can be open to everyone while its films are not. `locateFilms` then gets the sign-in page (with status 200) and asks
+  the app for a sign-in with the folder of the film, as that of the recording would open without one. This is tried once.
+  After the sign-in the server hands the film to the window as a download, so the window gets no other page: `fileBehindSignIn` in
+  `main.js` takes that as the sign-in being done. Without it the system asks where to save the film.
+- `fetchRemote` uses `no-store` and lets go of the connection when the page does. The film was asked for at several addresses, each
+  answer held one of the six connections to the server, and a second request of the same address waited 20 s for the cache.
+- What happened to the film is in the events of its pod: `load` with the address, and `seek` with its position in seconds, whether it
+  stands still, and the time of the class in milliseconds. `seek [6.6, true]`, then `seek [6.6, false, 3105]`: it stood at 6.6 and
+  was started 3.1 seconds into the class. The app does not use them yet: that class had no pause or jump to check it with.
 - A class that is nothing but a film is saved as that film, as it is. Beside slides or a microphone it is saved as a file of its own.
   Pauses and jumps of the class are not in it.
 

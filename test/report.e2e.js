@@ -8,7 +8,7 @@ const { ACCOUNT, PEOPLE, FILM_NAME } = require('./fixture-server');
 const { probe, pixel, near, volume } = require('./media');
 
 suite('report', async ({ start, check, noOthers, server, downloads, shots }) => {
-  server.control.films = true;
+  Object.assign(server.control, { films: true, open: true });
   const started = await start();
   const { app, ui, session, course, choose, chips, open, state, shot, resize } = started;
   const folder = path.join(downloads, 'رئولوژی');
@@ -27,13 +27,14 @@ suite('report', async ({ start, check, noOthers, server, downloads, shots }) => 
     await choose(session('فقط فیلم').locator('.more'), 'ذخیرهٔ گزارش جلسه');
     await reported('فقط فیلم');
     assert.equal(await status('فقط فیلم'), 'none', 'it is no download');
+    assert.equal(server.requests.filter((r) => r.pathname === '/system/login').length, 1, 'for the film, as the recording itself is open to everyone');
     const [name] = saved('فقط فیلم');
     assert.ok(name.endsWith(NAME), name);
     report = read(name).toString('utf8');
     if (shots) fs.writeFileSync(path.join(shots, 'report.txt'), report);
   });
   await check('it says what happened to the film, also in events nobody knows yet, and where the file is', () => {
-    const wanted = ['"theType":"mp4"', FILM_NAME, '1.000 setMovieSo', '4.500 setMovieSo', '"name":"headTime","newValue":3.25', '"name":"isPlaying","newValue":false', '"newValue":"paused"',
+    const wanted = ['"theType":"mp4"', FILM_NAME, `0.200 load "mp4:7/…-1/output/${FILM_NAME}"`, '0.300 seek [1.5,true]', '0.900 seek [1.5,false,900]', '0.600 somethingNobodyKnows 31', '1.000 setMovieSo', '4.500 setMovieSo', '"name":"headTime","newValue":3.25', '"name":"isPlaying","newValue":false', '"newValue":"paused"',
       '"name":"startsAt","newValue":1234567', '"name":"xyz","newValue":"(حدود 2346000)"', // a time to the last digit, an unknown number only about
       '"setMovieSo":2', '"set_WB_So_0":1', 'ftyp', require('../package.json').version, 'webinar1.um.ac.ir', 'کد 200'];
     for (const text of wanted) assert.ok(report.includes(text), 'missing: ' + text);
@@ -57,7 +58,7 @@ suite('report', async ({ start, check, noOthers, server, downloads, shots }) => 
     await session('فقط فیلم').locator('.get').click();
     await state('فقط فیلم', 'done', 30000);
     const [video] = saved('فقط فیلم').filter((name) => name.endsWith('.mp4'));
-    assert.ok(read(video).equals(server.files[`/_a7/777/output/${encodeURIComponent(FILM_NAME)}`]));
+    assert.ok(read(video).equals(server.files[`/pfilm1html/output/${encodeURIComponent(FILM_NAME)}`]));
     await until('saved', async () => await status('فقط فیلم') === 'saved');
     assert.ok((await chips('فقط فیلم')).includes('۱ نکته'));
     await session('فقط فیلم').locator('.chip--button').click();
@@ -78,7 +79,7 @@ suite('report', async ({ start, check, noOthers, server, downloads, shots }) => 
     await state('فیلم کنار درس', 'done', 60000);
     const names = saved('فیلم کنار درس');
     assert.deepEqual(names.map((name) => name.replace(/^.*۰۲/, '')), [' - فیلم.mp4', '.mp4', '.pdf']);
-    assert.ok(read(names[0]).equals(server.files['/_a7/778/output/part.mp4']));
+    assert.ok(read(names[0]).equals(server.files['/pfilm2reg/']));
     const video = path.join(folder, names[1]);
     assert.equal(probe(video).kinds, 'aac+h264');
     near(pixel(video, 4, 640, 100), [255, 0, 0], 'the slide stays during the film');
