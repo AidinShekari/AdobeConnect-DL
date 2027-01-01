@@ -12,6 +12,7 @@ contextBridge.exposeInMainWorld('converterApp', {
   failed: send('failed'),
   signIn: send('sign-in'),
   files: send('files'),
+  facts: () => ipcRenderer.invoke('converter:facts'),
   onPause: (listener) => { ipcRenderer.on('converter:pause', (_event, pause) => listener(Boolean(pause))); },
   onSaveAgain: (listener) => { ipcRenderer.on('converter:save-again', () => listener()); },
 });

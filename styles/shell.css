@@ -146,7 +146,9 @@
   .session .progress-bar :is([data-slot="label"], .progress-bar__output) { @apply text-xs font-normal text-muted; }
   .session .progress-bar .progress-bar__output { @apply text-foreground font-medium; }
   .session .progress-bar[data-paused] { --progress-bar-fill: var(--muted); }
-  .reason { @apply mt-2 ps-6 text-xs text-muted select-text; }
+  .lines > div { @apply mt-2 ps-6 flex items-center gap-2 text-xs text-muted; }
+  .lines p { @apply min-w-0 select-text; }
+  .lines .actions:empty { @apply hidden; }
   .details { @apply mt-3 ms-6 p-3 rounded-2xl bg-surface-secondary text-xs text-muted flex flex-col gap-2; }
   .details p { @apply select-text; }
   .log { @apply max-h-52 overflow-auto font-sans whitespace-pre-wrap select-text wrap-anywhere; }
@@ -174,7 +176,7 @@
   [data-picking] .checkbox { @apply flex; }
   [data-picking] .course__line .checkbox { @apply ps-2; }
   [data-picking] .course .toggle { @apply ps-0; }
-  [data-picking] .toggle .icon, [data-picking] .session :is(.actions, .details, .reason) { @apply hidden; }
+  [data-picking] .toggle .icon, [data-picking] .session :is(.actions, .details, .lines) { @apply hidden; }
   [data-picking] .session__line { @apply gap-2 cursor-pointer; }
   [data-picking] .about { @apply ps-0; }
   [data-picking] .session .title { @apply select-none; }

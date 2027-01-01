@@ -282,7 +282,9 @@ suite('downloads', async ({ start, check, noOthers, server, downloads, math, fil
     assert.deepEqual((await trashed()).map((f) => path.basename(f)).sort(), all.sort());
     assert.deepEqual(filesOf('جلسه'), others);
     assert.ok(await session('جلسه ۲').locator('.get').isVisible());
-    assert.equal(await session('جلسه ۲').locator('.more').isVisible(), false, 'there is nothing left to delete');
+    await session('جلسه ۲').locator('.more').click();
+    assert.deepEqual(await ui.locator('.menu-item').allInnerTexts(), ['ذخیرهٔ گزارش جلسه'], 'there is nothing left to delete');
+    await ui.keyboard.press('Escape');
   });
   await check('several at once: only saved ones can be chosen, by row, by course or all', async () => {
     const checks = (selector) => ui.locator(selector).evaluateAll((els) => els.map((el) => el.getAttribute('aria-checked')));

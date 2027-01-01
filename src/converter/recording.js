@@ -252,9 +252,55 @@ function parseIndex(xml) {
   };
 }
 
+const FILM = /\.(mp4|m4v|mov|flv|f4v|webm|mp3|m4a|wav)(?![\w.])/i;
+
+/** A file the room names as a download can also be had from its own folder: that address needs no help from the server. */
+function downloadAddresses(url) {
+  let direct = (url.match(/download-url=([^&]+)/) || [])[1] || url;
+  try { direct = decodeURIComponent(direct); } catch { /* a name with a percent sign */ }
+  const [, folder, name] = url.match(/download-url=\/_a7\/([^/]+)\/source\/?&name=([^&]+)/) || [];
+  return [...new Set([folder && '/' + folder + '/source/' + name + '?download=true', direct, url].filter(Boolean))];
+}
+
+/** Where a film may be: the addresses that name a file, then its name in the folders where the server keeps slides and PDFs. */
+function filmAddresses(name, paths) {
+  const named = paths.flatMap(downloadAddresses).filter((url) => FILM.test(url));
+  const folders = new Set(paths.flatMap((path) => /\/_a7\/([^/&]+)\//.exec(path)?.[1] || []));
+  const file = encodeURIComponent(name);
+  const guessed = FILM.test(name) ? [...folders].flatMap((folder) => [`/_a7/${folder}/output/${file}`, `/_a7/${folder}/source/${file}`, `/${folder}/source/${file}?download=true`, `/${folder}/output/${file}?download=true`]) : [];
+  return [...new Set([...named, ...guessed])];
+}
+
+const isMp4 = (bytes) => Boolean(bytes) && bytes.length > 11 && String.fromCharCode(...bytes.subarray(4, 8)) === 'ftyp';
+
+/** How many seconds an MP4 file is long, or 0. It is in the box "mvhd" of the box "moov". */
+function mp4Length(bytes) {
+  const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+  const find = (wanted, from, to) => {
+    for (let off = from; off + 8 <= to;) {
+      let size = view.getUint32(off);
+      let head = 8;
+      if (size === 1 && off + 16 <= to) { size = Number(view.getBigUint64(off + 8)); head = 16; }
+      if (size === 0) size = to - off; // up to the end
+      if (size < head) return null;
+      if (String.fromCharCode(...bytes.subarray(off + 4, off + 8)) === wanted) return [off + head, Math.min(to, off + size)];
+      off += size;
+    }
+    return null;
+  };
+  const moov = find('moov', 0, bytes.length);
+  const [at, end] = (moov && find('mvhd', ...moov)) || [0, 0];
+  const long = bytes[at] === 1;
+  if (!at || at + (long ? 32 : 20) > end) return 0;
+  const scale = view.getUint32(at + (long ? 20 : 12));
+  const length = long ? Number(view.getBigUint64(at + 24)) : view.getUint32(at + 16);
+  return scale ? length / scale : 0;
+}
+
 /**
- * Everything the teacher put on the stage, by its content number: { ctID: { type, name, presId, pdfUrl, width, height, stream } }.
- * type is "document", "wb" (whiteboard) or "screen". Files of earlier weeks stay in the room and in this list, so
+ * Everything the teacher put on the stage, by its content number: { ctID: { type, name, presId, pdfUrl, film, paths, width, height, stream } }.
+ * type is "document", "wb" (whiteboard) or "screen". paths: every address the room
+ * knows for it. film: where the file may be, if it is a film or sound. Files of earlier weeks stay in the room and in this list, so
  * only the content number in the events says which one was shown.
  */
 function parseContents(xml) {
@@ -272,12 +318,17 @@ function parseContents(xml) {
     const texts = (name) => [...box.getElementsByTagName(name)].map((el) => el.textContent.trim()).filter(Boolean);
     const folder = [...texts('playbackFileName'), ...texts('theUrl')].map((path) => /^\/_a7\/([^/]+)\//.exec(path)?.[1]).find(Boolean);
     const files = [...texts('downloadUrl'), ...texts('theUrl')];
+    const name = texts('theName')[0] || '';
+    const paths = [...new Set([...files, ...texts('playbackFileName'), ...texts('playbackFileNameHTMLClient')])];
+    const film = [name, ...paths].some((text) => FILM.test(text)) || /^(mp[34]|flv|video|audio)/i.test(texts('theType')[0] || '');
     const other = /\.(pptx?|docx?|swf|mp[34]|flv|jpe?g|png|gif|zip)\b/i; // never a PDF, and possibly very large
     contents[ctID] = {
       type: texts('shareType')[0] || 'document',
-      name: texts('theName')[0] || '',
-      presId: folder || null,
-      pdfUrl: files.find((url) => /\.pdf\b/i.test(url)) || files.find((url) => !other.test(url) && !url.endsWith('/output/')) || null,
+      name,
+      paths,
+      film: film ? filmAddresses(name, paths) : null,
+      presId: (!film && folder) || null,
+      pdfUrl: film ? null : files.find((url) => /\.pdf\b/i.test(url)) || files.find((url) => !other.test(url) && !url.endsWith('/output/')) || null,
       width: Number(texts('contentW')[0]) || 0,
       height: Number(texts('contentH')[0]) || 0,
       stream: texts('streamID')[0] || null,
@@ -288,7 +339,7 @@ function parseContents(xml) {
     const ctID = value.textContent.trim();
     const type = value.nextElementSibling?.textContent.trim();
     if (value.closest('Object')?.querySelector(':scope > name')?.textContent.trim() !== ctID || !['wb', 'document', 'screen'].includes(type)) continue;
-    contents[ctID] ??= { type, name: '', presId: null, pdfUrl: null, width: 0, height: 0, stream: null };
+    contents[ctID] ??= { type, name: '', film: null, presId: null, pdfUrl: null, width: 0, height: 0, stream: null };
   }
   return contents;
 }
@@ -347,6 +398,24 @@ function amfReader(buf) {
   return { val, done: () => i >= buf.length };
 }
 
+/** The messages of an event file: { ts, data }, with the time in milliseconds at which the server wrote them down. */
+function* ftMessages(buf) {
+  for (let off = 13; off + 11 <= buf.length;) {
+    const size = (buf[off + 1] << 16) | (buf[off + 2] << 8) | buf[off + 3];
+    if (off + 11 + size > buf.length) return;
+    const ts = ((buf[off + 4] << 16) | (buf[off + 5] << 8) | buf[off + 6]) + buf[off + 7] * 16777216;
+    if (buf[off] === 18) yield { ts, data: buf.slice(off + 11, off + 11 + size) };
+    off += 11 + size + 4;
+  }
+}
+/** What such a message says: usually ["playEvent", { id, name, time }, name of the event, changes]. */
+function amfValues(data) {
+  const reader = amfReader(data);
+  const values = [];
+  while (!reader.done()) values.push(reader.val());
+  return values;
+}
+
 /** The page of which most is on the screen. The teacher scrolls, so the view can reach over several pages. */
 function visiblePage(memento) {
   const value = (name) => Number((new RegExp('\\b' + name + '-(-?[\\d.]+)').exec(memento) || [])[1]);
@@ -368,19 +437,9 @@ const DRAWN = new Set(['pencil', 'line', 'rectangle', 'ellipse']);
 function parseFtContent(buf) {
   const events = { slideChanges: [], contentChanges: [], wbPageChanges: [], shapes: [], boardSizes: [], free: [], pdfUrl: null, otherShapeTypes: {} };
   let ctID = null;
-  let off = 13;
-  while (off + 11 <= buf.length) {
-    const type = buf[off];
-    const size = (buf[off + 1] << 16) | (buf[off + 2] << 8) | buf[off + 3];
-    const ts = ((buf[off + 4] << 16) | (buf[off + 5] << 8) | buf[off + 6]) + buf[off + 7] * 16777216;
-    if (off + 11 + size > buf.length) break;
-    const data = buf.slice(off + 11, off + 11 + size);
-    off += 11 + size + 4;
-    if (type !== 18) continue;
+  for (const { ts, data } of ftMessages(buf)) {
     try {
-      const r = amfReader(data);
-      const vals = [];
-      while (!r.done()) vals.push(r.val());
+      const vals = amfValues(data);
       const [, about, event] = vals;
       const changes = Array.isArray(vals[3]) ? vals[3].filter(Boolean) : [];
       // The time inside the event is exact. The one of its packet is when the server wrote it down.

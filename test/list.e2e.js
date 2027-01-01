@@ -47,7 +47,7 @@ suite('list', async ({ start, check, noOthers, server, running }) => {
       await ui.keyboard.press('Tab');
       if (await tip.isVisible()) tips.push(await tip.textContent());
     }
-    assert.deepEqual(tips.slice(0, 8), ['به‌روزرسانی فهرست', 'پوشهٔ دانلودها', 'ظاهر', 'حساب', 'دانلود همهٔ جلسه‌های این درس', 'پخش آنلاین', 'دانلود فقط صدا', 'دانلود']);
+    assert.deepEqual(tips.slice(0, 9), ['به‌روزرسانی فهرست', 'پوشهٔ دانلودها', 'ظاهر', 'حساب', 'دانلود همهٔ جلسه‌های این درس', 'بیشتر', 'پخش آنلاین', 'دانلود فقط صدا', 'دانلود']);
   });
   await check('the menu works with the keyboard and gives the focus back', async () => {
     await ui.locator('#account').focus();

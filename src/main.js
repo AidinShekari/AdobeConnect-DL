@@ -359,7 +359,7 @@ function createMainWindow() {
   };
   sendState = () => {
     if (win.isDestroyed() || site.isDestroyed()) return;
-    const finished = downloads.jobs.filter((job) => job.state === 'done').length;
+    const finished = downloads.jobs.filter((job) => job.state === 'done' && job.kind !== 'report').length;
     if (finished !== savedAt) markSaved();
     savedAt = finished;
     state.courses.reading = state.error ? [] : [...toRead];
@@ -370,6 +370,7 @@ function createMainWindow() {
       canGoBack: site.navigationHistory.canGoBack(),
       title: site.getTitle(),
       jobs: downloads.list(),
+      reports: downloads.reports(),
       update: updates.state,
     });
     showInDock();
@@ -553,6 +554,14 @@ function createMainWindow() {
           break;
         }
         case 'play': if (this.courseOf(value)?.sessions.some((item) => item.url === value && !item.closed)) playSession(value); break;
+        case 'report': { // for the maker of the app; the user sends it
+          const course = this.courseOf(value);
+          const item = course?.sessions.find((one) => one.url === value);
+          if (item && !item.closed) downloads.report({ url: item.url, title: item.title, course: course.title });
+          break;
+        }
+        case 'report-close': downloads.closeReport(value); break;
+        case 'report-show': { const file = downloads.reportOf(value); if (file) shell.showItemInFolder(file); break; }
         case 'pause': downloads.pause(value); break;
         case 'resume': downloads.resume(value); break;
         case 'cancel': downloads.cancel(value); break;
@@ -588,7 +597,7 @@ function createMainWindow() {
       if (downloads.active.some((job) => job.url === url)) return [];
       const course = main.courseOf(url);
       const item = course?.sessions.find((one) => one.url === url);
-      const job = downloads.jobs.find((one) => one.url === url && one.state === 'done');
+      const job = downloads.jobs.find((one) => one.url === url && one.state === 'done' && one.kind !== 'report');
       if ((!item && !job) || (again && item?.closed)) return [];
       const from = item ? { url, title: item.title, course: course.title } : { url, title: job.title, course: job.course };
       const taken = new Set(course?.sessions.filter((one) => one !== item).map((one) => fileName(one.title)));
@@ -777,6 +786,7 @@ ipcMain.on('site:server-open', (event) => {
 
 ipcMain.handle('shell:command', (event, name, value) => (isAppPage(event, 'shell') && main ? main.command(name, value) : false));
 ipcMain.on('shell:slot', (event, slot) => { if (isAppPage(event, 'shell')) main?.setSlot(slot); });
+ipcMain.handle('converter:facts', (event) => (isAppPage(event, 'converter') ? downloads.factsFor(event.sender) : null));
 ipcMain.on('converter:message', (event, type, value) => {
   if (isAppPage(event, 'converter')) downloads.receive(event.sender, type, value);
 });

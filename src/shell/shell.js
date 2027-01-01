@@ -2,8 +2,8 @@ const $ = (selector, root = document) => root.querySelector(selector);
 const $$ = (selector, root = document) => [...root.querySelectorAll(selector)];
 const run = (command, value) => window.shellApp.run(command, value);
 
-/** Persian digits, except inside Latin names such as MP4. */
-const toFa = (text) => String(text).replace(/(?<![A-Za-z]\d*)\d/g, (d) => '۰۱۲۳۴۵۶۷۸۹'[d]);
+/** Persian digits, except inside Latin names such as MP4 or CH-03.pdf. */
+const toFa = (text) => String(text).replace(/(?<![A-Za-z][\w.-]*)\d/g, (d) => '۰۱۲۳۴۵۶۷۸۹'[d]);
 const number = new Intl.NumberFormat('fa-IR', { maximumFractionDigits: 1 });
 const clock = (seconds) => {
   const s = Math.round(seconds);
@@ -386,8 +386,41 @@ function menuOf(item) {
     ...(status !== 'none' && !item.closed ? [{ icon: 'online', text: 'پخش آنلاین', run: () => run('play', item.url) }] : []),
     ...(item.saved?.video && notes[item.url] ? [{ icon: 'time', text: 'نمای زمان کلاس', run: () => toggleDetails(item, 'details') }] : []),
     ...(job ? [{ icon: 'log', text: 'گزارش دانلود', run: () => toggleDetails(item, 'log') }] : []),
+    ...(!item.closed ? [{ icon: 'flag', text: 'ذخیرهٔ گزارش جلسه', run: () => run('report', item.url) }] : []),
     ...(canPick(item) ? [null, { icon: 'trash', text: 'حذف از این دستگاه', run: () => run('delete', { urls: [item.url] }), danger: true }] : []),
   ];
+}
+
+/**
+ * Lines under a session: why its download failed, and the report about it for the maker of the app, which is only saved
+ * here. Sending it is up to the user.
+ */
+function linesOf(item, job) {
+  const report = state.reports[item.url];
+  const again = { key: 'report', icon: 'flag', tip: 'ذخیرهٔ گزارش جلسه', run: () => run('report', item.url) };
+  const close = { key: 'close', icon: 'close', tip: 'بستن', run: () => run('report-close', item.url) };
+  const lines = [];
+  if (job?.state === 'failed') lines.push({ key: 'reason', text: toFa(job.message), actions: report || job.signIn || item.closed ? [] : [again] });
+  if (report?.state === 'done') {
+    lines.push({ key: 'report', text: 'گزارش ذخیره شد. فایلش را در تلگرام برای سازنده بفرستید.', actions: [
+      { key: 'folder', icon: 'folder', tip: 'نمایش گزارش در پوشه', run: () => run('report-show', item.url) },
+      { key: 'send', icon: 'send', tip: 'تلگرام سازنده', run: () => run('contact') }, close] });
+  } else if (report?.state === 'failed') {
+    lines.push({ key: 'report', text: `گزارش ساخته نشد. ${toFa(report.message)}`, actions: [
+      report.signIn ? { key: 'server', icon: 'enter', tip: 'ورود به سرور ضبط', run: () => run('server-sign-in', report.id) } : { ...again, icon: 'retry', tip: 'تلاش دوباره' }, close] });
+  } else if (report) lines.push({ key: 'report', text: 'در حال ساخت گزارش…', actions: [] });
+  return lines;
+}
+function createLine(line) {
+  const el = make('div');
+  const text = make('p', line.key);
+  text.setAttribute('role', 'status');
+  el.append(text, make('div', 'actions'));
+  return el;
+}
+function updateLine(el, line) {
+  setText($('p', el), line.text);
+  if (syncList($('.actions', el), line.actions, (action) => action.key, createAction, updateAction)) $('.actions', el).lastElementChild?.focus();
 }
 
 // ---- choosing several sessions ----
@@ -454,7 +487,7 @@ function createSession(item) {
   const times = make('div', 'strip__times');
   times.append(make('span'), make('span'));
   details.append(strip, times, make('p', 'facts'), make('ul', 'warnings'), make('pre', 'log'));
-  row.append(line, bar, make('p', 'reason'), details);
+  row.append(line, bar, make('div', 'lines'), details);
   return row;
 }
 
@@ -485,9 +518,7 @@ function updateSession(row, item) {
     setText($('[data-slot="label"]', bar), status === 'running' && left !== null && shown !== null ? timeLeft(left) : '');
   }
 
-  const reason = $('.reason', row);
-  setText(reason, job?.state === 'failed' ? toFa(job.message) : '');
-  reason.hidden = !reason.textContent;
+  syncList($('.lines', row), linesOf(item, job), (one) => one.key, createLine, updateLine);
   updateDetails(row, item);
 }
 

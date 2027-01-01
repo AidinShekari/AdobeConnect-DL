@@ -1,7 +1,7 @@
 {
   "name": "adobe-connect-downloader",
   "productName": "Adobe Connect Downloader",
-  "version": "1.6.0",
+  "version": "1.7.0",
   "description": "Downloads recorded Adobe Connect classes as MP4",
   "author": "Shekari.me",
   "private": true,

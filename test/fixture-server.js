@@ -69,12 +69,15 @@ const entry = (ct, newValue) => `<Message time="0" type="data"><Method>${cdata('
 <Array><Object><code>${cdata('change')}</code><name>${cdata(ct)}</name><newValue>${newValue}</newValue><oldValue>${cdata('')}</oldValue></Object></Array></Message>`;
 const slidesOf = (ct, id) => entry(ct, tags({ ctID: ct, documentDescriptor: { contentH: 720, contentW: 1280, downloadUrl: '', playbackFileName: '', theType: 'producer-hybrid', theUrl: `/_a7/${id}/default/viewer.swf` }, shareType: 'document' }));
 const pdfOf = (ct, id, name) => entry(ct, tags({ ctID: ct, documentDescriptor: { contentH: 100, contentW: 100, downloadUrl: `/system/download?download-url=/_a7/${id}/source/&name=${name}`, playbackFileName: `/_a7/${id}/output/`, theType: 'pdf2swf', theUrl: `/_a7/${id}/output/` }, shareType: 'document' }));
+/** A film that was played as a file. What a real server writes here is not known: this is how it writes slides and PDFs. */
+const filmOf = (ct, name, url) => entry(ct, tags({ ctID: ct, documentDescriptor: { contentH: 720, contentW: 1280, downloadUrl: '', originatingSco: 1200211, playbackFileName: url, scoPath: '7/1200211-1/output/', theName: name, theType: 'mp4', theUrl: url }, shareType: 'document', whoStartedIt: 1 }));
 const boardOf = (ct) => entry(ct, `<Number>${cdata(ct)}</Number><String>${cdata('wb')}</String><Array><String>${cdata('Whiteboard')}</String></Array>`);
 const screenOf = (ct, stream) => entry(ct, tags({ ctID: ct, screenDescriptor: { pubUserID: 56, streamID: stream }, shareType: 'screen' }));
 
+const PEOPLE = { 1: 'استاد نمونه‌پور', 9: 'Student Examplezadeh' };
 /** Two people in the room: number 1 is the teacher, number 9 a student. As in real recordings, the streams only name the number. */
 const ROOM = `<Message time="0" type="data"><Method>${cdata('playEvent')}</Method><Object><id>${cdata(17)}</id></Object><Object><users>${[[1, 'owner'], [9, 'viewer']]
-  .map(([id, role]) => `<Object><fullName>${cdata('x')}</fullName><id>${cdata(id)}</id><pID>${cdata(5000 + id)}</pID><role>${cdata(role)}</role></Object>`).join('')}</users></Object></Message>`;
+  .map(([id, role]) => `<Object><fullName>${cdata(PEOPLE[id])}</fullName><originalName>${cdata(PEOPLE[id])}</originalName><id>${cdata(id)}</id><pID>${cdata(5000 + id)}</pID><role>${cdata(role)}</role></Object>`).join('')}</users></Object></Message>`;
 
 /** streams: [name, second of the start, number of the person] */
 function indexXml({ streams, duration, contents = '', files = [] }) {
@@ -122,6 +125,7 @@ function buildFiles(dir) {
   };
   const unknown = spoil(camera('unknown', 'white', '320x240', 3), (picture) => { picture[0] |= 15; }); // a format that nobody knows
   const broken = spoil(camera('broken', 'white', '320x240', 3, 'libx264'), (picture) => { if (picture[1]) picture.fill(0, 5); }); // its size is known, but nothing can be seen
+  const film = make('film.mp4', ['-f', 'lavfi', '-i', 'color=c=purple:size=640x360:rate=10:duration=6', '-f', 'lavfi', '-i', 'sine=frequency=440:duration=6', '-c:v', 'libx264', '-pix_fmt', 'yuv420p', '-c:a', 'aac']);
   const jpeg = make('blue.jpg', ['-f', 'lavfi', '-i', 'color=c=blue:size=640x360', '-frames:v', '1', '-update', '1']);
   const pdf = fs.readFileSync(path.join(__dirname, 'fixtures', 'slides.pdf'));
 
@@ -252,6 +256,25 @@ function buildFiles(dir) {
       [8, 'setPdfContentSo', change('memento', memento(2, 0, 2, 1))],
       [9, 'set_WB_So_2', change('0', pencil(0xffffff, 700, 500, 200, 0))],
     ]),
+    // Nothing but a film. The room names the file, but not where it is. Unknown events say what happened to it.
+    '/pfilm/output/indexstream.xml': indexXml({ streams: [], duration: 12, files: ['FtContent14', 'FtChat14'], contents: filmOf(31, FILM_NAME, '/_a7/777/output/')
+      + `<Message time="3000" type="data"><Method>${cdata('playEvent')}</Method><String>${cdata('سلام استاد، شمارهٔ من 09120000000 است')}</String><Number>${cdata('4040001.0')}</Number><Object><name>${cdata('examplereza')}</name><theName>${cdata('example.reza')}</theName></Object></Message>` }),
+    '/pfilm/output/FtContent14.flv': ftContent([
+      [0, 'setContentSo', change('ctID', 31)],
+      [1, 'setMovieSo', [...change('isPlaying', true), ...change('headTime', 0), ...change('startedBy', PEOPLE[1]), ...change('userID', 4040001),
+        ...change('4040002', { name: 'examplereza', by: 4040003, 'guest@example.com': true }), ...change('startsAt', 1234567), ...change('xyz', 2345678), ...change('big', 9120000001)]],
+      [4.5, 'setMovieSo', [...change('isPlaying', false), ...change('headTime', 3.25), ...change('label', PEOPLE[9]), ...change('playState', 'paused')]],
+      [5, 'set_WB_So_0', change('1', shape('text', 0, 10, 10, 90, 20, { text: 'نوشتهٔ تخته' }))],
+    ]),
+    [`/_a7/777/output/${encodeURIComponent(FILM_NAME)}`]: film,
+    // A film in the middle of a class with slides and a microphone.
+    '/pboth/output/indexstream.xml': indexXml({ streams: [['cameraVoip_15_2', 0]], duration: 10, files: ['FtContent15'], contents: slidesOf(5, 111) + filmOf(32, 'part.mp4', '/_a7/778/output/part.mp4') }),
+    '/pboth/output/cameraVoip_15_2.flv': early,
+    '/pboth/output/FtContent15.flv': ftContent([[0, 'setContentSo', change('ctID', 5)], [0, 'setPptLoaderSo', page(0)], [3, 'setContentSo', change('ctID', 32)], [7, 'setContentSo', change('ctID', 5)], [7, 'setPptLoaderSo', page(1)]]),
+    '/_a7/778/output/part.mp4': film,
+    // A film that is nowhere: the server answers every address with a web page.
+    '/pgone/output/indexstream.xml': indexXml({ streams: [], duration: 2520, files: ['FtContent16'], contents: filmOf(33, FILM_NAME, '/_a7/779/output/') }),
+    '/pgone/output/FtContent16.flv': ftContent([[0, 'setContentSo', change('ctID', 33)]]),
     '/333/source/sizes.pdf': pdfOfPages([[720, 540, [255, 0, 0]], [595, 842, [0, 128, 0]], [960, 540, [0, 0, 255]]]),
     '/222/source/slides.pdf': pdf,
     '/pscreen/output/indexstream.xml': indexXml({ streams: [['screenshare_3_1', 0], ['cameraVoip_3_2', 3], ['screenshare_3_3', 7], ['screenshare_3_4', 8], ['screenshare_3_5', 11]], duration: 12 }),
@@ -276,6 +299,10 @@ const COURSES = [
   { id: '102', title: 'فیزیک 2: موج/نور', sessions: [['pslow', 'جلسه ۴ - تمرین <b>&lt;img src=x&gt;</b>'], ['pbroken', 'جلسه ۵'], ['ptwo', 'جلسه ۶'], ['pmixed', 'جلسه ۷'], ['pfree', 'جلسه ۸'], ['pcut', 'جلسه ۹'], ['pcam', 'وب‌کم کنار اسلاید'], ['pface', 'فقط وب‌کم'], ['ppen', 'نوشتن روی PDF']] },
   { id: '103', title: 'کارگاه عمومی', sessions: [] },
 ];
+
+// One more course, for control.films: the teacher plays films.
+const FILM_NAME = 'FP-94-SOLID RHEOLOGY-S3.MP4';
+const FILMS = { id: '104', title: 'رئولوژی', sessions: [['pfilm', 'فقط فیلم'], ['pboth', 'فیلم کنار درس'], ['pgone', 'فیلم گم‌شده']] };
 
 // Earlier terms, by year and semester. closed: the portal names the session without a link. The first two courses share a cell of the plan.
 const EARLIER = {
@@ -321,7 +348,8 @@ async function startServer(dir) {
   // step: milliseconds between the 24 pieces of the one file that always comes slowly.
   // release: the newest version of the app on GitHub, { latest, files: { name: Buffer } }. cut: bytes after which its download breaks once.
   // password: what the servers accept now. captcha: the portal's form asks for one from the start.
-  const control = { down: false, captcha: false, noCourses: false, noPlan: false, betweenTerms: false, hidden: '', range: true, speed: 0, step: 100, late: 0, release: null, cut: 0, password: ACCOUNT.password, serverPassword: ACCOUNT.password };
+  // films: is there a fourth course, with films?
+  const control = { films: false, down: false, captcha: false, noCourses: false, noPlan: false, betweenTerms: false, hidden: '', range: true, speed: 0, step: 100, late: 0, release: null, cut: 0, password: ACCOUNT.password, serverPassword: ACCOUNT.password };
   execFileSync('openssl', ['req', '-x509', '-newkey', 'rsa:2048', '-nodes', '-days', '2', '-subj', '/CN=um.ac.ir',
     '-keyout', path.join(dir, 'key.pem'), '-out', path.join(dir, 'cert.pem')], { stdio: 'ignore' });
   const files = buildFiles(dir);
@@ -368,7 +396,7 @@ async function startServer(dir) {
         if (control.betweenTerms) return html(now + '<table><tr><td>درسی نیست</td></tr></table>');
         // The links get their addresses from a script on click, so only data-courseid says which course it is.
         return html(now + '<table><tr>' + ['ردیف', 'کد درس', 'نام درس', 'واحد', 'عملیات'].map((h) => `<th>${h}</th>`).join('') + '</tr>'
-          + COURSES.map(({ id, title }, i) => `<tr><td>${i + 1}</td><td>22${id}</td><td>${title}</td><td>3</td><td><a class="btn btn-join" data-id="${id}" href="#">وبینار</a> <a class="btn btn-view-records" data-courseid="${id}" href="#">جلسات درس</a> <a href="https://webinar1.um.ac.ir/live${id}/">لینک مستقیم وبینار</a></td></tr>`).join('') + '</table>');
+          + [...COURSES, ...(control.films ? [FILMS] : [])].map(({ id, title }, i) => `<tr><td>${i + 1}</td><td>22${id}</td><td>${title}</td><td>3</td><td><a class="btn btn-join" data-id="${id}" href="#">وبینار</a> <a class="btn btn-view-records" data-courseid="${id}" href="#">جلسات درس</a> <a href="https://webinar1.um.ac.ir/live${id}/">لینک مستقیم وبینار</a></td></tr>`).join('') + '</table>');
       }
       if (pathname === '/educ/educfac/ShowStSchedule.php') {
         if (control.noPlan) return html('<h1>خطا</h1>');
@@ -386,7 +414,7 @@ async function startServer(dir) {
         return undefined;
       }
       if (pathname === '/educ/educfac/VClassRecords.php') {
-        const found = [...COURSES, ...Object.values(EARLIER).flat()].find((c) => c.id === searchParams.get('id'));
+        const found = [...COURSES, FILMS, ...Object.values(EARLIER).flat()].find((c) => c.id === searchParams.get('id'));
         const course = { ...found, sessions: found.sessions.filter(([id]) => id !== control.hidden) };
         // Columns and links as in the portal: the link is an icon, plain http, and carries no sign-in.
         return html(`<title>جلسات درس ${course.title}</title><table><thead><tr>` + ['#', 'سرور', 'عنوان جلسه', 'تاریخ جلسه', 'مدت جلسه (دقیقه)', 'عملیات'].map((h) => `<th>${h}</th>`).join('') + '</tr></thead>'
@@ -454,4 +482,4 @@ async function startServer(dir) {
   return { port: server.address().port, requests, plans, files, control, drop: () => server.closeAllConnections(), close: () => { server.closeAllConnections(); server.close(); } };
 }
 
-module.exports = { startServer, SESSIONS, COURSES, ACCOUNT };
+module.exports = { startServer, SESSIONS, COURSES, ACCOUNT, PEOPLE, FILM_NAME };

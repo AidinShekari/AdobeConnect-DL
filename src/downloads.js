@@ -3,6 +3,7 @@
 // The download queue. Each running job is converted in its own hidden window, which is closed afterwards.
 const { app, BrowserWindow, powerSaveBlocker } = require('electron');
 const fs = require('node:fs');
+const os = require('node:os');
 const path = require('node:path');
 const { fileName, uniqueFiles } = require('./rules');
 
@@ -20,12 +21,44 @@ class Downloads {
     this.reserved = new Set(); // names promised to files that are still being written
   }
 
-  get active() { return this.jobs.filter((job) => ACTIVE.has(job.state)); }
+  /** Downloads that are not finished. A report about a class takes only seconds and never counts as one. */
+  get active() { return this.jobs.filter((job) => job.kind !== 'report' && ACTIVE.has(job.state)); }
 
   list() {
-    return this.jobs.map(({ id, url, title, kind, course, state, message, warnings, progress, timeline, files, size, signIn }) => ({
+    return this.jobs.filter((job) => job.kind !== 'report').map(({ id, url, title, kind, course, state, message, warnings, progress, timeline, files, size, signIn }) => ({
       id, url, title, kind, course, state, message, warnings, progress, timeline, size, signIn, names: files.map((file) => path.basename(file)),
     }));
+  }
+
+  /** The reports that were asked for, one for each class: { address: { id, state, message, signIn } }. */
+  reports() {
+    return Object.fromEntries(this.jobs.filter((job) => job.kind === 'report').map(({ url, id, state, message, signIn }) => [url, { id, state, message, signIn }]));
+  }
+
+  /** Writes a report about a class for the maker of the app. It waits for no download. */
+  report({ url, title, course = '' }) {
+    const before = this.jobs.find((job) => job.kind === 'report' && job.url === url);
+    if (before && ACTIVE.has(before.state)) return;
+    this.closeReport(url);
+    const job = { id: this.nextId++, url, title, kind: 'report', course };
+    this.jobs.push(job);
+    this.enqueue(job);
+  }
+  closeReport(url) {
+    const job = this.jobs.find((one) => one.kind === 'report' && one.url === url);
+    if (!job) return;
+    job.state = 'cancelled';
+    this.stop(job);
+    this.jobs = this.jobs.filter((one) => one !== job);
+    this.onChange();
+  }
+  reportOf(url) { return this.jobs.find((job) => job.kind === 'report' && job.url === url && job.state === 'done')?.files[0]; }
+
+  /** What a report says about the app itself. */
+  factsFor(contents) {
+    const report = this.jobs.find((job) => job.worker?.webContents === contents);
+    const last = this.jobs.find((job) => job.kind !== 'report' && job.url === report?.url);
+    return { version: app.getVersion(), system: `${process.platform} ${process.arch}، ${os.release()}`, log: last ? [`${last.kind}، ${last.state}`, ...last.log].map((line) => line.replaceAll(os.homedir(), '~')) : [] };
   }
 
   /** kind is "video" (with the slides next to it) or "sound". course, if known, is the folder it goes to. */
@@ -62,23 +95,23 @@ class Downloads {
    * of the course, because «class (1)» can also be a session of its own. listed: false knows only what this run has saved.
    */
   filesOf({ url, title, course, taken = new Set(), listed = true }) {
-    const own = this.jobs.filter((job) => job.url === url && job.state === 'done').flatMap((job) => job.files);
+    const own = this.jobs.filter((job) => job.url === url && job.state === 'done' && job.kind !== 'report').flatMap((job) => job.files);
     const folder = this.folder(course);
     const name = fileName(title);
     let names = [];
     try { if (listed) names = fs.readdirSync(folder); } catch { /* nothing was saved there yet */ }
     const found = names.filter((file) => {
-      const [, copy = ''] = (file.startsWith(name) && /^( \(\d+\))?(\.mp4|\.mp3|\.pdf| - اسلاید \d+\.pdf)$/.exec(file.slice(name.length))) || [null, null];
+      const [, copy = ''] = (file.startsWith(name) && /^( \(\d+\))?(\.mp4|\.mp3|\.pdf| - اسلاید \d+\.pdf| - فیلم(?: \d+)?\.mp4)$/.exec(file.slice(name.length))) || [null, null];
       return copy !== null && !(copy && taken.has(name + copy));
     });
     return [...new Set([...own, ...found.map((file) => path.join(folder, file))])].filter((file) => !this.reserved.has(file) && fs.existsSync(file));
   }
 
   /** The files of this session are gone, so its finished downloads say nothing any more. */
-  forget(url) { this.jobs = this.jobs.filter((job) => job.url !== url || job.state !== 'done'); }
+  forget(url) { this.jobs = this.jobs.filter((job) => job.url !== url || job.state !== 'done' || job.kind === 'report'); }
 
   /** The file of a download from this run of the app, also if its session is in no list. */
-  fileOf(url) { return this.jobs.find((job) => job.url === url && job.state === 'done')?.files[0]; }
+  fileOf(url) { return this.jobs.find((job) => job.url === url && job.state === 'done' && job.kind !== 'report')?.files[0]; }
 
   folder(course) { return course ? path.join(app.getPath('downloads'), fileName(course)) : app.getPath('downloads'); }
 
@@ -88,8 +121,9 @@ class Downloads {
   }
 
   pump() {
-    while (this.jobs.filter((job) => WORKING.has(job.state)).length < MAX_RUNNING) {
-      const next = this.jobs.findLast((job) => job.state === 'queued');
+    for (const job of this.jobs) if (job.kind === 'report' && job.state === 'queued') this.start(job);
+    while (this.active.filter((job) => WORKING.has(job.state)).length < MAX_RUNNING) {
+      const next = this.active.findLast((job) => job.state === 'queued');
       if (!next) break;
       if (next.worker) { // it was paused
         next.state = 'running';
@@ -153,7 +187,7 @@ class Downloads {
   /** The automatic sign-in has ended without success: from here on the user decides. */
   askForSignIn(host) {
     for (const job of this.waitingFor(host)) {
-      Object.assign(job, { state: 'failed', message: `سرور ضبط (${host}) ورود جداگانه می‌خواهد، با همان نام کاربری و رمز پرتال. وارد آن شوید تا دانلود خودش ادامه پیدا کند.` });
+      Object.assign(job, { state: 'failed', message: `سرور ضبط (${host}) ورود جداگانه می‌خواهد، با همان نام کاربری و رمز پرتال. وارد آن شوید تا ${job.kind === 'report' ? 'گزارش خودش ساخته شود' : 'دانلود خودش ادامه پیدا کند'}.` });
     }
     this.onChange();
   }
@@ -186,7 +220,7 @@ class Downloads {
   }
 
   cancelAll() {
-    for (const job of this.active) { job.state = 'cancelled'; this.stop(job); }
+    for (const job of this.jobs.filter((one) => ACTIVE.has(one.state))) { job.state = 'cancelled'; this.stop(job); }
     this.keepAwake();
   }
 

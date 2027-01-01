@@ -31,6 +31,12 @@
 
 در منوی «⋯» هر جلسه، «حذف از این دستگاه» را بزنید. برای چند جلسه با هم، دکمهٔ انتخاب بالای فهرست را بزنید. فایل‌ها به سطل زباله می‌روند.
 
+### اگر جلسه‌ای درست دانلود نشد
+
+در منوی «⋯» همان جلسه، «ذخیرهٔ گزارش جلسه» را بزنید و فایل متنی‌اش را در تلگرام برای سازنده بفرستید. برنامه خودش چیزی نمی‌فرستد.
+
+در گزارش هست: نسخهٔ برنامه، عنوان جلسه، نام فایل‌های استاد، و این‌که جلسه چطور ضبط شده. در گزارش نیست: نام شرکت‌کننده‌ها، شناسه‌ها، گفت‌وگوها، نوشته‌های روی تخته، صدا، تصویر و رمز. فایل، متن ساده است و می‌توانید قبل از فرستادن بخوانیدش.
+
 ### ارتباط با سازنده
 
 [t.me/shekariaidin](https://t.me/shekariaidin) · [Shekari.me](https://shekari.me)
@@ -46,7 +52,7 @@ university's own form. The app then lists the courses and their recorded session
 - `npm install`, then `npm start` runs the app.
 - `npm run css` builds `src/shell/shell.css` from `styles/shell.css`. Run it after every change to that file, or to the class
   names in `src/shell/`. The built file is what the app uses; HeroUI and Tailwind are not part of the app.
-- `npm test` drives it against a local imitation of the site (needs `ffmpeg` and `openssl`). Six suites run at the same time;
+- `npm test` drives it against a local imitation of the site (needs `ffmpeg` and `openssl`). Seven suites run at the same time;
   each can also be started alone, such as `node test/downloads.e2e.js`.
   To test a packaged copy: `node test/run.js "<path to the executable>"`.
 - `test/updates.e2e.js` replaces a copy of the packaged app for real if it gets an installer of a higher version in `E2E_NEXT`. Build one with
@@ -56,7 +62,7 @@ university's own form. The app then lists the courses and their recorded session
   `CHANGELOG.md`, which are shown to the users.
 - `.github/workflows/windows.yml` takes the Windows files of a release (also of a draft), scans them with Microsoft Defender,
   installs the app on a real Windows, runs `npm test` against it and lets it update itself. Start it with
-  `gh workflow run windows.yml -f tag=v1.6.0`.
+  `gh workflow run windows.yml -f tag=v1.7.0`.
 
 ## How the real site behaves (seen on 2026-12-29)
 
@@ -87,6 +93,25 @@ system offers no encryption it stays in memory. It is typed in two places only: 
 - `src/downloads.js`: the queue; two classes at a time, each in a hidden window that runs `src/converter/`.
 - `src/updates.js`: new versions of the app. `build/latest.js` writes the list it reads.
 - `src/converter/recording.js`: reads recordings (index, events, slides). `converter.js`: the conversion. `pdf.js`: slides to PDF.
+  `report.js`: the report about a class.
+
+## The report about a class
+
+- «ذخیرهٔ گزارش جلسه» writes how a recording is built into a text file, for classes that the app cannot convert yet. It reads the
+  index and the event files, and asks for the first bytes of slides, PDFs and films. It fetches no sound, picture or chat.
+- It is a job of its own kind in `src/downloads.js`: it waits for no download, and changes nothing about the state of the session.
+- `plain()` decides what may be written: fields on a list, addresses without what follows «?», file names, times and short numbers.
+  Any other text becomes its length, and a long number under an unknown name is rounded. What is new in a recording is so never
+  written out by accident. `test/report.e2e.js` looks for made-up names, numbers and passwords in it. Add a case there with every
+  field that is added to the lists.
+
+## Films
+
+- A film that was played as a file is known by the ending of its name. `filmAddresses` guesses where it is from slides and PDFs,
+  `getFilm` looks at the first bytes of every address and takes only an MP4. **No real class with a film was at hand**: the
+  addresses and the events of a film are not confirmed. The first report of such a class will tell.
+- A class that is nothing but a film is saved as that film, as it is. Beside slides or a microphone it is saved as a file of its own.
+  Pauses and jumps of the class are not in it.
 
 ## How the video is made
 
@@ -130,7 +155,7 @@ system offers no encryption it stays in memory. It is typed in two places only: 
 - One camera is shown at a time. While it is beside slides or screen, the video has five pictures a second: the camera changes
   all the time, so every picture has to be encoded, and that takes the longest.
 - The camera was tested with made-up recordings (Sorenson H.263 and H.264). None of the real classes at hand had a camera on.
-- A photo or film the teacher opened as a separate file is not in the video. The download says so.
+- A photo the teacher opened as a separate file is not in the video, and a film is saved beside it. The download says so.
 - Text written with the whiteboard's text tool is not drawn. The log of each download names what was left out.
 - Whoever signs in through the government's «دولت هوشمند» has no university password in the app, so each recording server asks once.
 - The builds are not signed with a paid certificate, so Windows and macOS warn on first launch. For macOS every version is then

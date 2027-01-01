@@ -1,11 +1,12 @@
-// Converts one recorded class to MP4 (or its sound to MP3). Runs in a hidden window; the main window shows its progress.
+// Converts one recorded class to MP4 (or its sound to MP3), or writes a report about it (report.js). Runs in a hidden window; the main window shows its progress.
 // recording.js reads the recording. Here is the work itself:
 // everything that can run at the same time does, and a picture that does not change is encoded only once.
 
 const params = new URLSearchParams(location.search);
 const recordingUrl = params.get('url');
 const title = params.get('title') || 'session';
-const soundOnly = params.get('kind') === 'sound';
+const kind = params.get('kind');
+const soundOnly = kind === 'sound';
 const asset = (name) => new URL(name, location.href).href;
 const wait = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 const log = (message) => window.converterApp.log(message);
@@ -193,6 +194,25 @@ async function download(url, file = null) {
     } finally {
       clearTimeout(timer);
     }
+  }
+}
+
+/** The beginning of a file, without the rest of it: { status, type, size, bytes }. */
+async function startOf(url) {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), 20000);
+  try {
+    const res = await fetch(remote(url), { signal: controller.signal });
+    const chunks = [];
+    for (const reader = res.body?.getReader(); reader && sum(chunks.map((chunk) => chunk.length)) < 16;) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      chunks.push(value);
+    }
+    return { status: res.status, type: res.headers.get('content-type'), size: Number(res.headers.get('x-size')) || 0, bytes: join(chunks).slice(0, 16) };
+  } finally {
+    clearTimeout(timer);
+    controller.abort();
   }
 }
 
@@ -509,7 +529,7 @@ function planStage(events, { ticks: length, faces, fps, decks, files, fileOf, co
     }
     ticks[tick] = pictures.get(key).number;
   }
-  return { ticks, pictures: [...pictures.values()], views, missing: events.contentChanges.some(({ ctID }) => !canShow(ctID)) };
+  return { ticks, pictures: [...pictures.values()], views, missing: events.contentChanges.some(({ ctID }) => !canShow(ctID) && !contents[ctID].film) };
 }
 
 // ---- drawing slides and whiteboards ---------------------------------------------------------------
@@ -577,10 +597,7 @@ const titleCard = {
 
 async function loadPdf(pdfUrl, base) {
   pdfjsLib.GlobalWorkerOptions.workerSrc = asset('lib/pdf.worker.min.js');
-  const direct = decodeURIComponent((pdfUrl.match(/download-url=([^&]+)/) || [])[1] || pdfUrl);
-  const share = pdfUrl.match(/download-url=\/_a7\/([^/]+)\/source\/?&name=([^&]+)/);
-  const shared = share ? '/' + share[1] + '/source/' + share[2] + '?download=true' : null;
-  for (const candidate of new Set([shared, direct, pdfUrl].filter(Boolean))) {
+  for (const candidate of downloadAddresses(pdfUrl)) {
     const file = { got: 0, size: 0 };
     incoming.set(candidate, file);
     const { status, data } = await download(new URL(candidate, base), file);
@@ -909,6 +926,66 @@ async function slidesFile(deck) {
   return pages.length ? picturesToPdf(pages) : null;
 }
 
+// ---- films the teacher played as a file ------------------------------------------------------------
+
+// Written without a real class at hand: where the server keeps such a file is a guess from slides and PDFs, and when it was
+// played, paused or moved on is not known yet. So every address is looked at first, and the film is saved as it is.
+
+/** The films among these contents, each once. */
+const filmsAmong = (contents) => [...new Map(contents.filter((content) => content?.film).map((content) => [content.film.join(), content])).values()];
+
+/** The film as an MP4 file, or null if none of its addresses has one. */
+async function getFilm({ name, film }, base) {
+  for (const address of film) {
+    const url = new URL(address, base);
+    const start = await startOf(url).catch(() => null);
+    if (!isMp4(start?.bytes)) {
+      log(`فیلم در این نشانی نبود (کد ${start?.status ?? 'ندارد'}، ${start?.type ?? 'بی‌پاسخ'}): ${url.pathname}`);
+      continue;
+    }
+    const file = { got: 0, size: start.size };
+    incoming.set(address, file);
+    const { data } = await download(url, file);
+    if (isMp4(data)) return { name, data, length: mp4Length(data) };
+    incoming.delete(address);
+  }
+  return null;
+}
+
+const quoted = (name) => (name ? `«\u2068${name}\u2069»` : 'یک فیلم'); // the marks keep a Latin name in one piece
+
+/** A class that is nothing but films: the teacher spoke in them, so they are the class. */
+async function saveFilms(films, base) {
+  stage = 'download';
+  const got = [];
+  for (const film of films) {
+    await running;
+    got.push(await getFilm(film, base));
+  }
+  const files = got.filter(Boolean);
+  const lost = films.find((_film, i) => !got[i]);
+  if (!files.length) throw new Error(`استاد در این جلسه ${quoted(lost.name)} را پخش کرده و برنامه نتوانست فایلش را بگیرد. گزارش جلسه را برای سازنده بفرستید تا پشتیبانی شود.`);
+  if (lost) warn(`${quoted(lost.name)} گرفته نشد`);
+  const total = sum(files.map((film) => film.length));
+  log(`جلسه فقط فیلم است: ${files.length} فایل، ${Math.round(total / 60)} دقیقه`);
+  stage = 'build';
+  if (soundOnly) {
+    let start = 0;
+    const audios = files.map(({ data, length }) => ({ data, start: (start += length) - length, end: start }));
+    const data = await encodeSound(audios, total || 1).catch((e) => { log(e.message); throw new Error('در فیلم این جلسه صدایی نیست'); });
+    await running;
+    return saveFiles([{ ending: '.mp3', data, type: 'audio/mpeg' }]);
+  }
+  warn('این ویدیو خودِ فایلی است که استاد پخش کرد. مکث‌ها و جلو زدن‌های کلاس در آن نیست.');
+  if (total) {
+    const [{ length }] = files;
+    window.converterApp.timeline({ duration: length, whole: length, cut: 0, sound: length, audio: [[0, length]], screen: [[0, length]], slides: [], slideCount: 0, camera: 0, pen: [], strokes: 0 });
+  }
+  await running;
+  return saveFiles(files.map(({ data }, i) => ({ ending: i ? filmEnding(i + 1) : '.mp4', data, type: 'video/mp4' })));
+}
+const filmEnding = (number) => (number > 1 ? ` - فیلم ${number}.mp4` : ' - فیلم.mp4');
+
 // ---- the whole conversion -------------------------------------------------------------------------
 
 /** Slide changes, whiteboard pages and drawings of the class. */
@@ -987,7 +1064,8 @@ function cutEmptyEnds(total, parts, events = {}) {
   return { total: to - from, whole: total, cut: total - to + from };
 }
 
-async function convert() {
+/** Reads what the recording holds: { base, origin, xml, … }, see parseIndex(). null: the server wants a sign-in first, and the app has been told. */
+async function openRecording() {
   if (!recordingUrl) throw new Error('آدرس جلسه مشخص نیست');
   const u = new URL(recordingUrl);
   u.protocol = 'https:';
@@ -998,7 +1076,7 @@ async function convert() {
     const xml = data ? new TextDecoder().decode(data) : '';
     // Without a sign-in the server answers with its own sign-in page, not with an error.
     const refused = status === 401 || status === 403 || /<html[\s>]/i.test(xml.slice(0, 2000));
-    return { status, refused, ...parseIndex(xml) };
+    return { status, refused, xml, base, origin: u.origin, ...parseIndex(xml) };
   };
   let index = await readIndex();
   if (!index.allStreams.length) {
@@ -1006,10 +1084,25 @@ async function convert() {
     await download(u);
     index = await readIndex();
   }
-  if (index.refused) return window.converterApp.signIn();
+  if (index.refused) {
+    window.converterApp.signIn();
+    return null;
+  }
   if (index.status !== 200) throw new Error('فهرست جلسه دریافت نشد (کد ' + index.status + ')');
-  const { allStreams, streamMap, duration, ftNames, contents } = index;
-  if (!allStreams.length) throw new Error('در این جلسه صدا یا تصویری ضبط نشده است');
+  return index;
+}
+
+async function convert() {
+  const index = await openRecording();
+  if (!index) return undefined;
+  const { base, origin, allStreams, streamMap, duration, ftNames, contents } = index;
+  if (!allStreams.length) {
+    const { contentChanges } = await loadEvents(base, ftNames);
+    const shown = filmsAmong(contentChanges.map(({ ctID }) => contents[ctID]));
+    const films = shown.length ? shown : filmsAmong(Object.values(contents)); // the events may name none of them
+    if (films.length) return saveFilms(films, base);
+    throw new Error('در این جلسه صدا یا تصویری پیدا نشد. اگر هنگام پخش آنلاین چیزی می‌بینید، گزارش جلسه را برای سازنده بفرستید.');
+  }
   log('مدت جلسه: ' + Math.round(duration / 60) + ' دقیقه');
 
   const voip = allStreams.filter((name) => name.includes('cameraVoip'));
@@ -1051,11 +1144,14 @@ async function convert() {
   const lively = new Set([...events.slideChanges, ...events.contentChanges, ...events.shapes].map(({ t }) => Math.floor(t / SECONDS))).size;
   encoding.slides.minutes = Math.min(encoding.slides.minutes * 5, lively * SECONDS / 60);
   const { files, fileOf } = listDocuments(index, events);
+  // Beside the class itself, a film that cannot be had is not worth losing the class.
+  const films = filmsAmong(events.contentChanges.map(({ ctID }) => contents[ctID]));
+  const filmsReady = parallel(films, 1, (film) => getFilm(film, base).catch(() => null));
   const [screens, loaded] = await Promise.all([
     downloadStreams(base, shares, streamMap, 'تصویر', (types) => types.hasVideo)
       .then((parts) => parts.sort((a, b) => a.start - b.start).map((screen) => ({ ...withEnd(false)(screen), tags: flvVideoTags(screen.data) })))
       .then((parts) => parts.filter((screen) => screen.tags.length)),
-    parallel(files, 2, (file) => loadSlides({ origin: u.origin, base, presId: file.presId, pdfUrl: file.pdfUrl })),
+    parallel(files, 2, (file) => loadSlides({ origin, base, presId: file.presId, pdfUrl: file.pdfUrl })),
   ]);
   if (loaded.includes(null)) warn('فایل اسلاید این جلسه از سرور گرفته نشد');
   const decks = files.length ? loaded.map((deck) => deck || titleCard) : [titleCard];
@@ -1085,22 +1181,28 @@ async function convert() {
   if (Object.keys(events.otherShapeTypes).length) {
     log('ابزارهای تخته که رسم نمی‌شوند: ' + Object.entries(events.otherShapeTypes).map(([k, v]) => k + '×' + v).join('، '));
   }
-  if (plan.missing) warn('بخشی از محتوای کلاس (مثل عکس یا فیلم) در ویدیو نمی‌آید');
+  if (plan.missing) warn('بخشی از محتوای کلاس (مثل عکس) در ویدیو نمی‌آید');
   const unrecorded = files.some((_file, number) => decks[number].count > 1
     && events.free.some((ctID) => (fileOf.get(ctID) ?? 0) === number)
     && new Set(events.slideChanges.filter(({ ctID }) => (fileOf.get(ctID) ?? 0) === number).map(({ index: slide }) => slide)).size < 2);
   if (unrecorded) warn('ورق‌زدن اسلایدها برای همه آزاد بوده و در ضبط نیست، برای همین اسلاید در ویدیو عوض نمی‌شود. فایل کامل اسلایدها کنار ویدیو ذخیره شد');
 
-  const [pictures, sound, ...slideFiles] = await Promise.all([
+  const [pictures, sound, filmFiles, ...slideFiles] = await Promise.all([
     encodePicture(plan, { fps, cameraRate: more ? 5 : fps, ...size, decks, screens, cameras, faces }),
     encodeSound(audios, total),
+    filmsReady,
     ...decks.filter((deck) => deck !== titleCard).map(slidesFile),
   ]);
   const pdfs = slideFiles.filter(Boolean).map((data, i) => ({ ending: i ? ` - اسلاید ${i + 1}.pdf` : '.pdf', data, type: 'application/pdf' }));
+  const saved = filmFiles.filter(Boolean);
+  if (saved.length) warn('فیلمی که استاد در کلاس پخش کرد داخل ویدیو نیست و جدا کنار آن ذخیره شد');
+  films.forEach(({ name }, i) => {
+    if (!filmFiles[i]) warn(`${quoted(name)} که استاد در کلاس پخش کرد گرفته نشد و در ویدیو نیست. گزارش جلسه را برای سازنده بفرستید تا پشتیبانی شود.`);
+  });
   const video = await joinVideo(pictures, sound);
   learnPace();
   await running;
-  saveFiles([{ ending: '.mp4', data: video, type: 'video/mp4' }, ...pdfs]);
+  return saveFiles([{ ending: '.mp4', data: video, type: 'video/mp4' }, ...pdfs, ...saved.map(({ data }, i) => ({ ending: filmEnding(i + 1), data, type: 'video/mp4' }))]);
 }
 
-convert().catch((e) => window.converterApp.failed(e?.message || String(e)));
+(kind === 'report' ? writeReport() : convert()).catch((e) => window.converterApp.failed(e?.message || String(e)));
