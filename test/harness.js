@@ -62,6 +62,15 @@ async function suite(name, body) {
     app.context().setDefaultTimeout(10000 * SLOW);
     Object.assign(running, { app, closed: false });
     app.on('close', () => { running.closed = true; });
+    // Windows of a test never come in front: whoever works on this computer would suddenly type into them.
+    await app.evaluate(({ app: a, BrowserWindow, webContents }) => {
+      a.setActivationPolicy?.('accessory');
+      BrowserWindow.prototype.show = BrowserWindow.prototype.showInactive;
+      BrowserWindow.prototype.focus = () => {};
+      const quiet = (contents) => { contents.focus = () => {}; };
+      webContents.getAllWebContents().forEach(quiet);
+      a.on('web-contents-created', (_event, contents) => quiet(contents));
+    });
     // Keep test files out of the real Downloads folder, and never open the user's browser or Finder.
     await app.evaluate(({ app: a, shell: s, dialog, Notification }, dir) => {
       a.setPath('downloads', dir);

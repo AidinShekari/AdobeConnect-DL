@@ -464,7 +464,7 @@ function planStage(events, { ticks: length, faces, fps, decks, files, fileOf, co
     return t < (shown[i + 1]?.t ?? Infinity) || t === event.t ? [{ ...event, t }] : [];
   });
   // Of events at the same moment, the change of content comes first: the others belong to the new content.
-  const queue = [...of('content', changes), ...of('slide', events.slideChanges), ...of('board', events.wbPageChanges), ...of('shape', events.shapes)]
+  const queue = [...of('content', changes), ...of('slide', events.slideChanges), ...of('board', events.wbPageChanges), ...of('shape', events.shapes), ...of('pointer', events.pointers)]
     .sort((a, b) => a.t - b.t);
 
   // Without events about it, a screen is visible while it was recorded; in a class of nothing else, all the time.
@@ -474,6 +474,9 @@ function planStage(events, { ticks: length, faces, fps, decks, files, fileOf, co
   const layers = new Map(); // what is written on each slide and whiteboard page
   const layer = (name) => layers.get(name) || layers.set(name, { shapes: new Map(), version: 0 }).get(name);
   const boardPages = new Map();
+  const sights = new Map(); // what the teacher sees of each PDF
+  const pointers = new Map(); // where it was put last in each content, and on which page
+  const pageOf = (ctID) => (typeOf(ctID) === 'wb' ? boardPages.get(ctID) ?? 0 : slides[fileOf.get(ctID) ?? file]);
   const slides = decks.map((deck) => deck.first); // every file remembers its own slide
   let content = shown[0]?.ctID ?? null; // before the first event the stage looks like right after it
   let file = fileOf.get(content) ?? 0;
@@ -483,8 +486,12 @@ function planStage(events, { ticks: length, faces, fps, decks, files, fileOf, co
       content = ctID;
       file = fileOf.get(ctID) ?? file;
     },
-    slide({ ctID, index }) { slides[fileOf.get(ctID) ?? file] = index; },
+    slide({ ctID, index, view }) {
+      slides[fileOf.get(ctID) ?? file] = index;
+      sights.set(fileOf.get(ctID) ?? file, view);
+    },
     board({ ctID, page }) { boardPages.set(ctID, page); },
+    pointer({ ctID, place }) { pointers.set(ctID, place && { ...place, page: pageOf(ctID) }); },
     shape({ ctID, page, id, shape }) {
       const target = layer(typeOf(ctID) === 'wb' ? `board ${ctID} ${page}` : `slide ${fileOf.get(ctID) ?? file} ${page}`);
       const key = ctID + ':' + id;
@@ -515,13 +522,19 @@ function planStage(events, { ticks: length, faces, fps, decks, files, fileOf, co
       continue;
     }
     const { shapes, version } = layer(name);
-    const key = name + ' ' + version;
+    // On the next page it would point at something by chance. It comes back when the teacher moves it.
+    const placed = pointers.get(content);
+    const view = board ? null : sights.get(file) ?? null;
+    const turned = view?.rotn % 360 > 0; // the page itself is drawn upright
+    const pointer = placed && !turned && placed.page === pageOf(content) ? { ...placed, view } : null;
+    const key = [name, version, pointer && JSON.stringify(pointer)].join(' ');
     if (!pictures.has(key)) {
       const { first, count } = decks[file];
       pictures.set(key, {
         number: pictures.size,
-        empty: !board && decks[file] === titleCard && !shapes.size, // then a camera gets the whole picture
+        empty: !board && decks[file] === titleCard && !shapes.size && !pointer, // then a camera gets the whole picture
         shapes: [...shapes.values()],
+        pointer,
         slide: board ? null : { file, index: Math.max(0, Math.min(count - 1, slides[file] - first)) },
         // The units of the strokes. PDF files give 100×100 there, which says nothing.
         size: board ? events.boardSizes.findLast((size) => size.ctID === content) || { width: 800, height: 600 }
@@ -624,7 +637,7 @@ function remember(limit, make) {
 }
 
 /** room is how much of the width is for the slide. The rest, on the right, stays free for the camera. */
-function drawPicture({ shapes, size, empty }, image, canvasWidth, canvasHeight, room) {
+function drawPicture({ shapes, size, empty, pointer }, image, canvasWidth, canvasHeight, room) {
   const canvas = document.createElement('canvas'); canvas.width = canvasWidth; canvas.height = canvasHeight;
   const ctx = canvas.getContext('2d', { willReadFrequently: true });
   ctx.fillStyle = empty ? DARK : '#fff'; ctx.fillRect(0, 0, canvasWidth, canvasHeight);
@@ -640,6 +653,8 @@ function drawPicture({ shapes, size, empty }, image, canvasWidth, canvasHeight, 
   ctx.setTransform(scale, 0, 0, scale, (room - width * scale) / 2, (canvasHeight - height * scale) / 2);
   ctx.lineCap = 'round'; ctx.lineJoin = 'round';
   for (const shape of shapes) drawShape(ctx, shape, 2 / scale);
+  const place = pointer?.view && image?.stage ? pointerOnPage(pointer, image.stage) : pointer;
+  if (place && place.page === pointer.page) drawPointer(ctx, place.x * width, place.y * height, canvasHeight / 720 / scale);
   return bitmap(ctx.getImageData(0, 0, canvasWidth, canvasHeight));
 }
 
@@ -660,6 +675,19 @@ function bitmap({ width, height, data }) {
   [0xff, 0xff00, 0xff0000].forEach((mask, i) => view.setUint32(54 + 4 * i, mask, true));
   file.set(data, head);
   return file;
+}
+
+/** The teacher's pointer: a red point with a white edge, so that it is seen on every slide and covers little of it. */
+function drawPointer(ctx, x, y, unit) {
+  const disc = (radius, color) => {
+    ctx.fillStyle = color;
+    ctx.beginPath();
+    ctx.arc(x, y, radius * unit, 0, 2 * Math.PI);
+    ctx.fill();
+  };
+  disc(15, 'rgba(229, 20, 46, 0.25)');
+  disc(8, '#fff');
+  disc(6, '#e5142e');
 }
 
 function drawShape(ctx, shape, thinnest) {
@@ -752,8 +780,26 @@ function planGroups({ ticks, pictures }, { screens, cameras, faces, fps }) {
   return order;
 }
 
+/** A mouse pointer as a PNG file, with its tip in the corner. */
+async function mouseImage(tall) {
+  const canvas = document.createElement('canvas');
+  canvas.width = Math.ceil(tall * 0.75); canvas.height = tall;
+  const ctx = canvas.getContext('2d');
+  ctx.scale(tall / 24, tall / 24);
+  ctx.lineJoin = 'round'; ctx.lineWidth = 2.5; ctx.strokeStyle = '#fff'; ctx.fillStyle = '#111827';
+  const arrow = new Path2D('M1.5 1.5V18.5L5.6 14.9L8.3 21.3L11.2 20.1L8.5 13.8H14Z');
+  ctx.stroke(arrow); ctx.fill(arrow);
+  return new Uint8Array(await (await new Promise((done) => canvas.toBlob(done))).arrayBuffer());
+}
+
+/** Of the moves on one screen, those during a piece of it, with the seconds from its start. It starts where it was before. */
+function mouseDuring(moves, from, to) {
+  const before = moves.findLastIndex(({ t }) => t <= from);
+  return moves.slice(Math.max(0, before)).filter(({ t }) => t < to).map((move) => ({ ...move, after: Math.max(0, move.t - from) }));
+}
+
 /** Encodes the whole picture and returns its single pictures in order: [{ ms, key, data, header }]. */
-async function encodePicture(plan, { fps, cameraRate, width, height, decks, screens, cameras, faces }) {
+async function encodePicture(plan, { fps, cameraRate, width, height, decks, screens, cameras, faces, mouse }) {
   const { pictures } = plan;
   const order = planGroups(plan, { screens, cameras, faces, fps });
   const groups = [...new Set(order.map(({ group }) => group))];
@@ -803,6 +849,26 @@ async function encodePicture(plan, { fps, cameraRate, width, height, decks, scre
   const steady = (length) => `tpad=stop_mode=clone:stop_duration=1,fps=${fps}:start_time=0,tpad=stop_mode=clone:stop=-1,trim=end_frame=${length}`;
   const fitted = (room) => `scale=${room}:${height}:force_original_aspect_ratio=decrease,pad=${width}:${height}:(${room}-iw)/2:(oh-ih)/2,format=yuv420p,setsar=1`;
 
+  const mice = new Set(); // for the log: on which screens there was a mouse, and how far it went
+  /** Writes screen.flv, and returns the filters that draw the teacher's mouse on it: a recording keeps it apart from the picture. */
+  const writeScreen = async (ffmpeg, { screen, at, length }) => {
+    await ffmpeg.write('screen.flv', sliceScreen(screen, at / fps, (at + length) / fps));
+    const next = Math.min(...screens.map(({ start }) => start).filter((start) => start > screen.start)); // its last picture can stay until then
+    const all = mouse.filter(({ t }) => t >= screen.start && t < next);
+    const moves = mouseDuring(all, at / fps, (at + length) / fps);
+    if (!moves.length) return '';
+    const [, wide, high] = (/Video:.*?\b(\d{2,5})x(\d{2,5})\b/.exec(await ffmpeg.inspect('screen.flv')) || []).map(Number);
+    const [farX, farY] = ['x', 'y'].map((axis) => Math.max(...all.map((move) => move[axis])));
+    // The screen can be larger than what was recorded of it. Without its size, the mouse has to fit into the picture.
+    const sized = all.every(({ w, h }) => w && h);
+    const drawn = sized || (farX <= wide && farY <= high);
+    mice.add(`${screen.name} ${wide}×${high}، اندازهٔ صفحه ${sized ? [...new Set(all.map(({ w, h }) => w + '×' + h))].join(' و ') : 'نامعلوم'}، دورترین نقطه ${farX}،${farY}${drawn ? '' : '، کشیده نشد'}`);
+    if (!drawn) return '';
+    await ffmpeg.write('mouse.png', await mouseImage(Math.max(16, Math.round(high / 27))));
+    await ffmpeg.write('mouse.txt', new TextEncoder().encode(moves.map(({ after, x, y, w, h }) => `${after.toFixed(3)} overlay@mouse x ${Math.round(sized ? x * wide / w : x)}, overlay@mouse y ${Math.round(sized ? y * high / h : y)};\n`).join('')));
+    return `,sendcmd=f=mouse.txt[bare];movie=mouse.png[mouse];[bare][mouse]overlay@mouse=x=-W:y=-H`;
+  };
+
   let unseen = 0;
   /** A piece with a camera: alone on the whole picture, or on the right of slide or screen. Beside them five pictures a second are enough. */
   const encodeCamera = async (ffmpeg, piece, seconds) => {
@@ -826,8 +892,8 @@ async function encodePicture(plan, { fps, cameraRate, width, height, decks, scre
       return encode(face, `[0:v]${steady(length)},${fewer},scale=${w}:${h},pad=${width}:${height}:(ow-iw)/2:(oh-ih)/2,format=yuv420p,setsar=1`);
     }
     const clean = screen ? null : await writeDrawings(ffmpeg, shown, alone ? width : beside);
-    if (screen) await ffmpeg.write('screen.flv', sliceScreen(screen, at / fps, (at + length) / fps));
-    const below = screen ? `[0:v]${steady(length)},${fewer},${fitted(beside)}` : `[0:v]${DRAWN},tpad=stop_mode=clone:stop=-1,trim=end_frame=${length},${fewer}`;
+    const pointed = screen && await writeScreen(ffmpeg, piece);
+    const below = screen ? `[0:v]${steady(length)}${pointed},${fewer},${fitted(beside)}` : `[0:v]${DRAWN},tpad=stop_mode=clone:stop=-1,trim=end_frame=${length},${fewer}`;
     const inputs = screen ? ['-i', 'screen.flv'] : ['-f', 'concat', '-safe', '0', '-i', 'list.txt'];
     if (camera) {
       const gap = 2 * Math.round(width / 400);
@@ -860,8 +926,8 @@ async function encodePicture(plan, { fps, cameraRate, width, height, decks, scre
       });
     } else if (screen) {
       // Most pictures of a shared screen are exactly like the one before. Only the changes are encoded, and one a second.
-      await ffmpeg.write('screen.flv', sliceScreen(screen, at / fps, (at + length) / fps));
-      await ffmpeg.run(['-i', 'screen.flv', '-an', '-vf', `${steady(length)},mpdecimate=hi=256:lo=128:frac=0.002:max=${fps - 1},${fitted(width)}`,
+      const pointed = await writeScreen(ffmpeg, task[0]);
+      await ffmpeg.run(['-i', 'screen.flv', '-an', '-vf', `${steady(length)}${pointed},mpdecimate=hi=256:lo=128:frac=0.002:max=${fps - 1},${fitted(width)}`,
       ...x264(`expr:gte(t,n_forced*${SECONDS})`)], seconds);
       task[0].result = await whole();
     } else {
@@ -881,6 +947,7 @@ async function encodePicture(plan, { fps, cameraRate, width, height, decks, scre
     }
     encoded.end();
   });
+  if (mice.size) log('ماوس روی صفحهٔ مشترک: ' + [...mice].join(' | '));
   if (unseen) warn('بخشی از وب‌کم خوانده نشد و در ویدیو نیست');
   if (unreadable.size) warn(unreadable.size + ' اسلاید خوانده نشد و در ویدیو سفید است');
   return order.flatMap(({ at, group: { result: { header, frames } } }) => frames.map(({ time, key, data }) => ({
@@ -1006,7 +1073,7 @@ const filmEnding = (number) => (number > 1 ? ` - فیلم ${number}.mp4` : ' - �
 
 /** Slide changes, whiteboard pages and drawings of the class. */
 async function loadEvents(base, ftNames) {
-  const all = { slideChanges: [], contentChanges: [], wbPageChanges: [], shapes: [], boardSizes: [], free: [], pdfUrl: null, otherShapeTypes: {} };
+  const all = { slideChanges: [], contentChanges: [], wbPageChanges: [], shapes: [], boardSizes: [], pointers: [], mouse: [], free: [], pdfUrl: null, otherShapeTypes: {} };
   const files = await parallel(ftNames, 4, async (name) => {
     const url = streamUrl(base, name);
     const file = await download(url, incoming.get(url));
@@ -1159,7 +1226,7 @@ async function convert() {
 
   const events = await loadEvents(base, ftNames);
   // Every stretch of ten seconds in which something changes is a picture of its own to encode.
-  const lively = new Set([...events.slideChanges, ...events.contentChanges, ...events.shapes].map(({ t }) => Math.floor(t / SECONDS))).size;
+  const lively = new Set([...events.slideChanges, ...events.contentChanges, ...events.shapes, ...events.pointers].map(({ t }) => Math.floor(t / SECONDS))).size;
   encoding.slides.minutes = Math.min(encoding.slides.minutes * 5, lively * SECONDS / 60);
   const { files, fileOf } = listDocuments(index, events);
   // Beside the class itself, a film that cannot be had is not worth losing the class.
@@ -1196,7 +1263,7 @@ async function convert() {
   const slidesShown = new Set(plan.pictures.filter(({ slide }) => slide).map(({ slide }) => slide.file + ' ' + slide.index)).size;
   sendTimeline(total, audios, span, { ...plan, fps, shapes: events.shapes, slideCount: slidesShown, faces });
   log('فایل‌های اسلاید: ' + (files.length ? decks.map((deck) => `${deck.source} با ${deck.count} اسلاید از شمارهٔ ${deck.first}`).join(' | ') : 'ندارد') +
-    '، تغییر اسلاید: ' + events.slideChanges.length + '، تغییر محتوا: ' + events.contentChanges.length + '، نوشته و شکل: ' + events.shapes.length);
+    '، تغییر اسلاید: ' + events.slideChanges.length + '، تغییر محتوا: ' + events.contentChanges.length + '، نوشته و شکل: ' + events.shapes.length + '، حرکت نشانگر: ' + events.pointers.length + '، حرکت ماوس روی صفحهٔ مشترک: ' + events.mouse.length);
   log('نمای ویدیو (ثانیه): ' + plan.views.map(({ at, name }) => at.toFixed(1) + ' ' + name).join('، '));
   if (Object.keys(events.otherShapeTypes).length) {
     log('ابزارهای تخته که رسم نمی‌شوند: ' + Object.entries(events.otherShapeTypes).map(([k, v]) => k + '×' + v).join('، '));
@@ -1208,7 +1275,7 @@ async function convert() {
   if (unrecorded) warn('ورق‌زدن اسلایدها برای همه آزاد بوده و در ضبط نیست، برای همین اسلاید در ویدیو عوض نمی‌شود. فایل کامل اسلایدها کنار ویدیو ذخیره شد');
 
   const [pictures, sound, filmFiles, ...slideFiles] = await Promise.all([
-    encodePicture(plan, { fps, cameraRate: more ? 5 : fps, ...size, decks, screens, cameras, faces }),
+    encodePicture(plan, { fps, cameraRate: more ? 5 : fps, ...size, decks, screens, cameras, faces, mouse: events.mouse }),
     encodeSound(audios, total),
     filmsReady,
     ...decks.filter((deck) => deck !== titleCard).map(slidesFile),

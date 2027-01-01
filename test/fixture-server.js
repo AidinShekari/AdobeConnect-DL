@@ -33,7 +33,7 @@ const shape = (type, col, x, y, width, height, more = {}) => ({ type, strokeCol:
 const pencil = (col, x, y, width, height) => shape('pencil', col, x, y, width, height, { pts: [{ x: 0, y: 0 }, { x: 1, y: 1 }] });
 const NO_FILL = 268435454;
 /** Where the reader is in a PDF: from page `top` (scrolled by topPart) to page `bottom` (visible up to bottomPart). */
-const memento = (top, topPart, bottom, bottomPart) => `|rotn-0|tPgNum-${top}|bPgNum-${bottom}|tPgPct-${topPart}|tLOff-41|tROff-57|bPgPct-${bottomPart}|AR-1.33|zmSt-NaN|zmR-0.7322`;
+const memento = (top, topPart, bottom, bottomPart) => `|rotn-0|tPgNum-${top}|bPgNum-${bottom}|tPgPct-${topPart}|tLOff-41|tROff-57|bPgPct-${bottomPart}|AR-1.3333333333333333|zmSt-NaN|zmR-0.7322`;
 
 // ---- PDF --------------------------------------------------------------------------------------
 /** A PDF of coloured pages in different sizes: [[width, height, [red, green, blue]]], in points. */
@@ -237,6 +237,7 @@ function buildFiles(dir) {
       [0, 'setPptLoaderSo', page(0)],
       [5, 'setPptLoaderSo', page(1)],
       [8, 'setContentSo', change('ctID', 22)],
+      [9.2, 'handleRecordingCursorDataMessage', { btn: false, cursor: 1, windowInteractable: true, x: 1273, y: 175 }], // not within the recorded picture
       [12.5, 'setContentSo', change('ctID', 5)],
       [12.5, 'setPptLoaderSo', page(2)],
     ]),
@@ -273,6 +274,45 @@ function buildFiles(dir) {
       [5, 'set_WB_So_0', change('1', shape('text', 0, 10, 10, 90, 20, { text: 'نوشتهٔ تخته' }))],
     ]),
     [`/pfilm1html/output/${encodeURIComponent(FILM_NAME)}`]: film,
+    // The teacher points at things: on slides, on a PDF that shows one page and a half at a time, on a whiteboard.
+    '/pdot/output/indexstream.xml': indexXml({ streams: [['cameraVoip_17_2', 0], ['cameraVoip_17_3', 14]], duration: 20, files: ['FtContent17'], contents: slidesOf(41, 111) + pdfOf(42, 444, 'wide.pdf') + boardOf(43) }),
+    '/pdot/output/cameraVoip_17_2.flv': early,
+    '/pdot/output/cameraVoip_17_3.flv': early,
+    '/pdot/output/FtContent17.flv': ftContent([
+      [0, 'setPointerSo', [...change('visible', true), ...change('x', 50), ...change('y', 50)]], // it was never taken
+      [0, 'setContentSo', change('ctID', 41)],
+      [0, 'setPptLoaderSo', page(1)],
+      [2, 'setPointerSo', [...change('x', 25), ...change('y', 75), ...change('tID', 9)]],
+      [4, 'setPointerSo', [...change('x', 75), ...change('tID', 9)]], // only what has changed
+      [6, 'setPptLoaderSo', page(2)],
+      [7, 'setPointerSo', [...change('x', 50), ...change('y', 50), ...change('tID', 9)]],
+      [8, 'setPointerSo', change('visible', false)],
+      [9, 'setContentSo', change('ctID', 42)],
+      [9, 'setPdfContentSo', change('memento', memento(0, 0, 1, 0.4936708860759494))],
+      [10, 'setPointerSo', [...change('visible', true), ...change('x', 49), ...change('y', 10)]],
+      [12, 'setPointerSo', change('y', 90)], // on the half of the next page that is not in the video
+      [13, 'setPdfContentSo', change('memento', memento(1, 0.25, 2, 0.7436708860759494))],
+      [14, 'setPointerSo', change('y', 20)],
+      [15.5, 'setPdfContentSo', change('memento', memento(1, 0.25, 2, 0.7436708860759494).replace('rotn-0', 'rotn-90'))],
+      [16, 'setContentSo', change('ctID', 43)],
+      [16, 'setWBSo', change('currentPage', 0)],
+      [17, 'setPointerSo', [...change('x', 20), ...change('y', 30)]],
+    ]),
+    // The mouse while the teacher's screen is shared: first alone, then beside a camera.
+    '/pmouse/output/indexstream.xml': indexXml({ streams: [['cameraVoip_18_2', 0], ['screenshare_18_4', 2], ['cameraVoip_18_5', 6.5]], duration: 11, files: ['FtContent18'], contents: slidesOf(51, 111) + screenOf(52, 'screenshare_18') }),
+    '/pmouse/output/cameraVoip_18_2.flv': early,
+    '/pmouse/output/screenshare_18_4.flv': screen3,
+    '/pmouse/output/cameraVoip_18_5.flv': camera('mate', '0x0080ff', '640x480', 2.5, 'libx264'),
+    '/pmouse/output/FtContent18.flv': ftContent([
+      [0, 'setContentSo', change('ctID', 51)],
+      [0, 'setPptLoaderSo', page(0)],
+      [2, 'setContentSo', change('ctID', 52)],
+      [2, 'setCamSo', [...change('pubId', 4040001), ...change('w', 1280), ...change('h', 720)]], // the screen, recorded in half its size
+      ...[[3.5, 320, 180], [4.5, 640, 360], [6, 960, 180], [7.2, 960, 540]].map(([t, x, y]) => [t, 'handleRecordingCursorDataMessage', { btn: false, cursor: 1, windowInteractable: true, x, y }]),
+      [9, 'setContentSo', change('ctID', 51)],
+      [9, 'setPptLoaderSo', page(2)],
+    ]),
+    '/444/source/wide.pdf': pdfOfPages([[960, 540, [0, 128, 0]], [960, 540, [0, 0, 255]], [960, 540, [0, 128, 0]]]),
     // A film in the middle of a class with slides and a microphone.
     '/pboth/output/indexstream.xml': indexXml({ streams: [['cameraVoip_15_2', 0]], duration: 10, files: ['FtContent15'], contents: slidesOf(5, 111) + filmOf(32, 'part.mp4', 'pfilm2') }),
     '/pboth/output/cameraVoip_15_2.flv': early,
@@ -308,6 +348,8 @@ const COURSES = [
 
 // One more course, for control.films: the teacher plays films.
 const FILM_NAME = 'FP-94-SOLID RHEOLOGY-S3.MP4';
+/** And one for control.pointer. */
+const POINTER = { id: '105', title: 'هندسه', sessions: [['pdot', 'نشانگر استاد'], ['pmouse', 'ماوس استاد']] };
 const FILMS = { id: '104', title: 'رئولوژی', sessions: [['pfilm', 'فقط فیلم'], ['pboth', 'فیلم کنار درس'], ['pgone', 'فیلم گم‌شده']] };
 
 // Earlier terms, by year and semester. closed: the portal names the session without a link. The first two courses share a cell of the plan.
@@ -356,7 +398,7 @@ async function startServer(dir) {
   // password: what the servers accept now. captcha: the portal's form asks for one from the start.
   // films: is there a fourth course, with films?
   // open: recordings can be read without a sign-in, but not the films in them. locked: nobody gets the films.
-  const control = { films: false, open: false, locked: false, down: false, captcha: false, noCourses: false, noPlan: false, betweenTerms: false, hidden: '', range: true, speed: 0, step: 100, late: 0, release: null, cut: 0, password: ACCOUNT.password, serverPassword: ACCOUNT.password };
+  const control = { films: false, pointer: false, open: false, locked: false, down: false, captcha: false, noCourses: false, noPlan: false, betweenTerms: false, hidden: '', range: true, speed: 0, step: 100, late: 0, release: null, cut: 0, password: ACCOUNT.password, serverPassword: ACCOUNT.password };
   execFileSync('openssl', ['req', '-x509', '-newkey', 'rsa:2048', '-nodes', '-days', '2', '-subj', '/CN=um.ac.ir',
     '-keyout', path.join(dir, 'key.pem'), '-out', path.join(dir, 'cert.pem')], { stdio: 'ignore' });
   const files = buildFiles(dir);
@@ -403,7 +445,7 @@ async function startServer(dir) {
         if (control.betweenTerms) return html(now + '<table><tr><td>درسی نیست</td></tr></table>');
         // The links get their addresses from a script on click, so only data-courseid says which course it is.
         return html(now + '<table><tr>' + ['ردیف', 'کد درس', 'نام درس', 'واحد', 'عملیات'].map((h) => `<th>${h}</th>`).join('') + '</tr>'
-          + [...COURSES, ...(control.films ? [FILMS] : [])].map(({ id, title }, i) => `<tr><td>${i + 1}</td><td>22${id}</td><td>${title}</td><td>3</td><td><a class="btn btn-join" data-id="${id}" href="#">وبینار</a> <a class="btn btn-view-records" data-courseid="${id}" href="#">جلسات درس</a> <a href="https://webinar1.um.ac.ir/live${id}/">لینک مستقیم وبینار</a></td></tr>`).join('') + '</table>');
+          + [...COURSES, ...(control.films ? [FILMS] : []), ...(control.pointer ? [POINTER] : [])].map(({ id, title }, i) => `<tr><td>${i + 1}</td><td>22${id}</td><td>${title}</td><td>3</td><td><a class="btn btn-join" data-id="${id}" href="#">وبینار</a> <a class="btn btn-view-records" data-courseid="${id}" href="#">جلسات درس</a> <a href="https://webinar1.um.ac.ir/live${id}/">لینک مستقیم وبینار</a></td></tr>`).join('') + '</table>');
       }
       if (pathname === '/educ/educfac/ShowStSchedule.php') {
         if (control.noPlan) return html('<h1>خطا</h1>');
@@ -421,7 +463,7 @@ async function startServer(dir) {
         return undefined;
       }
       if (pathname === '/educ/educfac/VClassRecords.php') {
-        const found = [...COURSES, FILMS, ...Object.values(EARLIER).flat()].find((c) => c.id === searchParams.get('id'));
+        const found = [...COURSES, FILMS, POINTER, ...Object.values(EARLIER).flat()].find((c) => c.id === searchParams.get('id'));
         const course = { ...found, sessions: found.sessions.filter(([id]) => id !== control.hidden) };
         // Columns and links as in the portal: the link is an icon, plain http, and carries no sign-in.
         return html(`<title>جلسات درس ${course.title}</title><table><thead><tr>` + ['#', 'سرور', 'عنوان جلسه', 'تاریخ جلسه', 'مدت جلسه (دقیقه)', 'عملیات'].map((h) => `<th>${h}</th>`).join('') + '</tr></thead>'

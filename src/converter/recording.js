@@ -436,6 +436,32 @@ function visiblePage(memento) {
   return (value('bPgPct') || 0) > topShare ? bottom : top;
 }
 
+/** What the teacher sees of a PDF, as numbers: from tPgPct of page tPgNum to bPgPct of page bPgNum, and how large. */
+function pdfView(memento) {
+  const view = Object.fromEntries([...memento.matchAll(/(?:^|\|)([A-Za-z]\w*)-(-?[\d.]+(?:e-?\d+)?)(?=\||$)/g)].map(([, name, value]) => [name, Number(value)]));
+  return ['tPgNum', 'bPgNum'].every((name) => Number.isInteger(view[name])) && view.bPgNum >= view.tPgNum && view.AR > 0 ? view : null;
+}
+
+const PAGE_GAP = 10 / 700; // between two pages: ten pixels in a window of usual height
+
+/**
+ * The pointer is recorded in percent of the teacher's view, which can be part of a page or reach over several ones. This is where it
+ * is on a page: { page, x, y }, with 0 to 1 for its width and height. Adobe's own player calculates the same way: the view starts
+ * tPgPct below the top of its first page and ends bPgPct below the top of its last. A page wider than the view is cut off at tLPct
+ * and tRPct, beside a narrower one tLOff and tROff pixels are free. AR is the width of the view divided by its height. Lengths here are in such heights.
+ */
+function pointerOnPage({ x, y, view }, { width, height }) {
+  const { tPgNum: first, bPgNum: last, tPgPct: top = 0, bPgPct = 0, tLPct = 0, tRPct = 0, tLOff = 0, tROff = 0, AR } = view;
+  const bottom = first === last && !bPgPct ? 1 : bPgPct;
+  const high = Math.max(0.01, 1 - (last - first) * PAGE_GAP) / Math.max(0.01, last - first + bottom - top);
+  const wide = tLPct || tRPct ? AR / Math.max(0.01, (tRPct || 1) - tLPct) : high * width / height;
+  const left = tLPct || tRPct ? -tLPct * wide : (AR - wide) * (tLOff + tROff > 0 ? tLOff / (tLOff + tROff) : 0.5);
+  let down = y + top * high;
+  let page = first;
+  for (; page < last && down > high + PAGE_GAP / 2; page++) down -= high + PAGE_GAP;
+  return { page, x: (x * AR - left) / wide, y: Math.max(0, down / high) };
+}
+
 const DRAWN = new Set(['pencil', 'line', 'rectangle', 'ellipse']);
 
 /**
@@ -443,8 +469,10 @@ const DRAWN = new Set(['pencil', 'line', 'rectangle', 'ellipse']);
  * Page and slide numbers are the server's: the first PDF page is 0, and slide n is the file slide<n>.swf.
  */
 function parseFtContent(buf) {
-  const events = { slideChanges: [], contentChanges: [], wbPageChanges: [], shapes: [], boardSizes: [], free: [], pdfUrl: null, otherShapeTypes: {} };
+  const events = { slideChanges: [], contentChanges: [], wbPageChanges: [], shapes: [], boardSizes: [], pointers: [], mouse: [], free: [], pdfUrl: null, otherShapeTypes: {} };
   let ctID = null;
+  const shared = {}; // the size of the teacher's screen
+  const pointer = { x: 50, y: 50, visible: true, moved: false }; // it waits in the middle until the teacher takes it
   for (const { ts, data } of ftMessages(buf)) {
     try {
       const vals = amfValues(data);
@@ -464,7 +492,7 @@ function parseFtContent(buf) {
       } else if (event === 'setPdfContentSo') {
         if (find('individualControl') === true) events.free.push(ctID);
         const page = typeof find('memento') === 'string' ? visiblePage(find('memento')) : null;
-        if (page !== null) events.slideChanges.push({ t, index: page, ctID });
+        if (page !== null) events.slideChanges.push({ t, index: page, ctID, view: pdfView(find('memento')) });
         for (const { name, newValue } of changes) {
           if (typeof newValue !== 'string' || !/^(\/|https?:)/i.test(newValue)) continue;
           if (/\.pdf(\?|$)/i.test(newValue) || name === 'downloadUrl' || name === 'theUrl') events.pdfUrl = newValue;
@@ -474,6 +502,16 @@ function parseFtContent(buf) {
         // slideIndex leaves out some of the changes, anyChangeSlideIndex has them all.
         const slide = find('anyChangeSlideIndex') ?? find('slideIndex');
         if (typeof slide === 'number') events.slideChanges.push({ t, index: slide, ctID });
+      } else if (event === 'handleRecordingCursorDataMessage') { // the mouse while a screen is shared
+        const { x, y } = vals[3] || {};
+        if (Number.isFinite(x) && Number.isFinite(y)) events.mouse.push({ t, x, y, ...shared });
+      } else if (event === 'setCamSo') {
+        for (const name of ['w', 'h']) if (find(name) > 1) shared[name] = find(name);
+      } else if (event === 'setPointerSo') {
+        for (const name of ['x', 'y']) if (typeof find(name) === 'number') pointer[name] = find(name);
+        if (typeof find('visible') === 'boolean') pointer.visible = find('visible');
+        pointer.moved ||= pointer.x !== 50 || pointer.y !== 50;
+        events.pointers.push({ t, ctID, place: pointer.visible && pointer.moved ? { x: pointer.x / 100, y: pointer.y / 100 } : null });
       } else if (typeof event === 'string' && event.startsWith('set_WB_So_')) {
         const page = parseInt(event.slice(10), 10);
         for (const { code, name, newValue: shape } of changes) {

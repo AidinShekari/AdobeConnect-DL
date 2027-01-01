@@ -18,8 +18,8 @@ const EVENT = /^(\w+So|set\w*So\w*|\w*(Added|Removed|Ready|Changed|Message)|on[A
 const FIELD = /^([A-Za-z_#][\w#]{0,40}|\d{1,4})$/;
 const WORD = /^(true|false|on|off|none|null|undefined|NaN|idle|ready|ended|open|(play|paus|stopp?|seek|buffer|start|load|clos)(e|s|ed|ing)?)$/i;
 const LIMIT = 2_000_000; // characters
-const KNOWN = new Set(['setContentSo', 'setWBSo', 'setPdfContentSo', 'setPptLoaderSo', 'setPointerSo', 'setControlsSo', 'setCamSo', 'setMainVideoFeedSo', 'recordingScoReady', '__start__', '__stop__']);
-const COUNTED = /^(set_WB_So_\d+|handleRecordingCursorDataMessage)$/; // pen strokes and the pointer: only how many there are
+const KNOWN = new Set(['setContentSo', 'setWBSo', 'setPdfContentSo', 'setPptLoaderSo', 'setPointerSo', 'setControlsSo', 'setCamSo', 'setMainVideoFeedSo', 'handleRecordingCursorDataMessage', 'recordingScoReady', '__start__', '__stop__']);
+const COUNTED = /^set_WB_So_\d+$/; // pen strokes: only how many there are
 
 /** An address without its host and without anything after "?", except which file it is about. */
 function plainAddress(text) {

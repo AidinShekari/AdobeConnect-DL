@@ -62,7 +62,7 @@ university's own form. The app then lists the courses and their recorded session
   `CHANGELOG.md`, which are shown to the users.
 - `.github/workflows/windows.yml` takes the Windows files of a release (also of a draft), scans them with Microsoft Defender,
   installs the app on a real Windows, runs `npm test` against it and lets it update itself. Start it with
-  `gh workflow run windows.yml -f tag=v1.7.0`.
+  `gh workflow run windows.yml -f tag=v1.8.0`.
 
 ## How the real site behaves (seen on 2026-12-29)
 
@@ -130,6 +130,11 @@ system offers no encryption it stays in memory. It is typed in two places only: 
   are encoded: most pictures of a shared screen are exactly like the one before.
 - Pen strokes on a PDF are in points of the page they are on, so every page is drawn with its own size. On slides the size comes
   from the index or the SWF file, on a whiteboard from its own events.
+- The pointer (`setPointerSo`) is recorded in percent of the teacher's view. On a PDF that view can be a part of a page or reach over
+  several, so `pointerOnPage` works out the place on the page from the `memento` of the PDF. It is drawn once the teacher has moved
+  it, and goes away on the next page until it is moved again. The server records only where it stopped, not the way there.
+- The mouse on a shared screen (`handleRecordingCursorDataMessage`) is not in the recorded picture. Its place is in pixels of the
+  teacher's screen, whose size is in `setCamSo`. Both follow what Adobe's own player does (`/common/meetinghtml/0.client.min.js`).
 - The teacher's camera has the whole picture while nothing else is shown, and a column on the right of slides or screen otherwise.
   The video is then larger, so that nothing is covered or loses its sharpness. Who is the teacher comes from the roles in the
   index. A student's camera is only shown in a class where the teacher never had one on. `chooseCameras`, `encodeCamera`.

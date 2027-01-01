@@ -112,6 +112,7 @@ suite('unusual', async ({ start, check, noOthers, server, physics, file }) => {
     near(pixel(f, 10.2, ...face), [0, 128, 255], 'with the camera beside it');
     near(pixel(f, 11.7, ...face), [0, 128, 255], 'also after its size has changed');
     near(pixel(f, 14, ...face), [0, 0, 255], 'slide 3 without a camera');
+    near(pixel(f, 10.7, 1270, 450), [255, 255, 0], 'a mouse outside of the recorded screen is not drawn at its edge');
     await choose(session('وب‌کم کنار').locator('.more'), 'نمای زمان کلاس');
     assert.match(await session('وب‌کم کنار').locator('.facts').textContent(), /وب‌کم ۰۰:۰۷/);
   });
